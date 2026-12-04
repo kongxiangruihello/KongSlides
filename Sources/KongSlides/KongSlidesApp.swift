@@ -122,6 +122,7 @@ struct EditorView: View {
     @State private var importing = false
     @State private var importTask: Task<PowerPoint.ImportedDeck, Error>?
     @State private var importProgress = ImportProgress()
+    @State private var powerPointPageImport: PowerPointPageImport?
     @AppStorage("showSpeakerNotes") private var showNotes = true
     @AppStorage("showLayoutInspector") private var showInspector = true
     @AppStorage("sidebarWidth") private var sidebarWidth = 206.0
@@ -220,6 +221,7 @@ struct EditorView: View {
             return true
         }
         .onChange(of: session.pageJumpRequest) { pageJumpSheet = true }
+        .onChange(of: session.pasteRequest) { if session.screen == .editor { _ = pasteSelection() } }
     }
 
     private var editorNavigation: some View {
@@ -365,6 +367,11 @@ struct EditorView: View {
             }
         }
         .sheet(item: $classroomSheet) { classroomTool($0) }
+        .sheet(item: $powerPointPageImport) { source in
+            PowerPointPageImportView(source: source) { page in
+                mergePowerPointPage(page, from: source)
+            }
+        }
         .sheet(item: $detailedReceipt) { receipt in
             ExportReceiptView(receipt: receipt) { page in
                 if deck.slides.contains(where: { $0.id == page }) { selectPages([page]) }
@@ -524,7 +531,9 @@ struct EditorView: View {
                 .accessibilityIdentifier("toggle-inspector-panel")
             Menu {
                 Button("打开课件（切换当前课件）…") { session.chooseFile() }
-                Button("追加 PPTX 页面（保留当前课件）…") { importPowerPoint() }
+                Button("在当前页后插入 PPTX 页面…") { importPowerPoint(.afterCurrent) }
+                Button("把 PPTX 对象贴到当前页…") { importPowerPoint(.mergeIntoCurrent) }
+                Button("追加 PPTX 页面到末尾…") { importPowerPoint(.append) }
             } label: { Label("导入", systemImage: "square.and.arrow.down") }
             .fixedSize()
             .disabled(importing || session.opening || session.saving)
@@ -543,7 +552,7 @@ struct EditorView: View {
                     Button("每页 3 张…") { exportTeachingPDF(.studentThree) }
                 }
                 Divider()
-                Menu("所选页") {
+                Menu("导出所选 \(selectedPages.count) 页") {
                     Button("另存 PPTX…") { exportSelected(selectedPages, format: .powerPoint) }
                     Button("导出 PDF…") { exportSelected(selectedPages, format: .projection) }
                 }.disabled(selectedPages.isEmpty)
@@ -734,8 +743,8 @@ struct EditorView: View {
                                     dropped: { dropPage(before: row.id) }))
         .contextMenu {
             let pages = selectedPages.contains(row.id) ? selectedPages : [row.id]
-            Button("所选页另存为 PPTX…") { exportSelected(pages, format: .powerPoint) }
-            Button("所选页导出为 PDF…") { exportSelected(pages, format: .projection) }
+            Button("所选 \(pages.count) 页另存为 PPTX…") { exportSelected(pages, format: .powerPoint) }
+            Button("所选 \(pages.count) 页导出为 PDF…") { exportSelected(pages, format: .projection) }
             Menu("移到章节") {
                 ForEach(chapterStarts) { chapter in
                     Button(chapter.section) { movePages(pages, to: chapter.id) }
@@ -807,6 +816,7 @@ struct EditorView: View {
                                 addObject(SlideObject(kind: .rectangle, x: 110, y: 170,
                                                       width: 220, height: 100, color: Palette.indigo))
                             }
+                            Button("粘贴图片", action: pasteImageFromMenu)
                             Button("插入直线") { addConnector(arrow: .none) }
                             Button("插入箭头") { addConnector(arrow: .triangle) }
                             Toggle("启用参考线与吸附", isOn: $snapEnabled)
@@ -1606,11 +1616,17 @@ struct EditorView: View {
     private func pasteSelection() -> Bool {
         let clipboard = NSPasteboard.general
         let type = pageCommands ? Self.pagePasteboard : Self.objectPasteboard
-        guard let data = clipboard.data(forType: type), data.count <= 192 * 1024 * 1024 else { return false }
+        let pasteType = clipboard.availableType(from: [type])
+        guard let pasteType else { return pastePicture(clipboard) }
+        let asObject = !pageCommands
+        guard let data = clipboard.data(forType: pasteType), data.count <= 192 * 1024 * 1024 else {
+            linkedError = "无法读取剪贴板中的 KongSlides 内容。"
+            return true
+        }
         do {
             let contents = try JSONDecoder().decode(SlideClipboard.self, from: data).validated()
             let last = deck.slides.lastIndex { selectedPages.contains($0.id) } ?? index
-            insert(contents, at: pageCommands ? last + 1 : index, asObject: !pageCommands)
+            insert(contents, at: asObject ? index : last + 1, asObject: asObject)
         } catch { linkedError = "剪贴板中的 KongSlides 内容无法读取。" }
         return true
     }
@@ -1798,70 +1814,107 @@ struct EditorView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = PhotoStorage.thumbnail(source),
-                  let png = PhotoStorage.png(image) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            let scale = min(460.0 / Double(image.width), 295.0 / Double(image.height), 1.0)
-            let id = UUID()
-            let object = SlideObject(kind: .image, x: 135, y: 150,
-                                     width: max(1, Double(image.width) * scale),
-                                     height: max(1, Double(image.height) * scale), imageID: id)
-            var updated = deck
-            updated.images[id] = png
-            updated.slides[index].objects.append(object)
-            document.deck = updated
-            objectID = object.id
-            pageCommands = false
-        } catch { linkedError = "无法读取这张图片。\n\(error.localizedDescription)" }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = PhotoStorage.thumbnail(source), let png = PhotoStorage.png(image) else {
+            linkedError = "无法读取这张图片。"
+            return
+        }
+        insertPicture(image, png: png)
     }
 
-    private func importPowerPoint() {
+    private func pasteImageFromMenu() {
+        if !pastePicture(.general) { linkedError = "剪贴板中没有可读取的图片。请先复制图片或 Finder 中的图片文件。" }
+    }
+
+    private func pastePicture(_ clipboard: NSPasteboard) -> Bool {
+        guard let image = PhotoStorage.pastedImage(from: clipboard), let png = PhotoStorage.png(image) else { return false }
+        insertPicture(image, png: png)
+        return true
+    }
+
+    private func insertPicture(_ image: CGImage, png: Data) {
+        focusCanvas()
+        var updated = deck
+        let id = updated.insertPicture(png, pixelSize: CGSize(width: image.width, height: image.height), onto: index)
+        document.deck = updated
+        objectID = id
+        additionalObjects = []
+        editingID = nil
+        pageCommands = false
+    }
+
+    private func importPowerPoint(_ placement: PowerPointPlacement) {
+        guard !importing, !session.opening, !session.saving else { return }
         let panel = NSOpenPanel()
         let legacy = UTType(filenameExtension: "ppt")
         panel.allowedContentTypes = [.slidePowerPoint] + [legacy].compactMap { $0 }
+        panel.prompt = "导入"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        loadPowerPoint(url)
+        loadPowerPoint(url, placement: placement, target: slide.id)
     }
 
-    private func loadPowerPoint(_ url: URL) {
-        guard !importing else { return }
+    private func loadPowerPoint(_ url: URL, placement: PowerPointPlacement, target: UUID) {
         importing = true
         let status = ImportProgress()
         importProgress = status
         let task = Task.detached(priority: .userInitiated) {
-            try PowerPoint.readForEditor(url) { completed, total in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try PowerPoint.readForEditor(url, progress: { completed, total in
                 Task { @MainActor in
                     status.completed = max(status.completed, completed)
                     status.total = total
                 }
-            }
+            })
         }
         importTask = task
         Task { @MainActor in
             defer { importing = false; importTask = nil }
             do {
                 let imported = try await task.value
-                guard !task.isCancelled else { return }
-                var updated = deck
-                let title = url.deletingPathExtension().lastPathComponent
-                updated.slides.append(contentsOf: imported.deck.fitted(to: deck.pageCanvas).slides.map { original in
-                    var copy = original
-                    copy.section = title
-                    return copy
-                })
-                updated.images.merge(imported.deck.images, uniquingKeysWith: { current, _ in current })
-                document.deck = updated
-                search = ""
-                selectPages(Array(imported.deck.slides.prefix(1).map(\.id)))
-
-                reviewMode = .imported
+                guard !task.isCancelled, session.identity == documentIdentity else { return }
+                let source = PowerPointPageImport(deck: imported.deck, name: url.deletingPathExtension().lastPathComponent,
+                                                  target: target)
+                if placement == .mergeIntoCurrent {
+                    powerPointPageImport = source
+                } else {
+                    var updated = deck
+                    let ids = updated.insertPowerPointPages(source.deck, named: source.name,
+                                                           after: placement == .append ? nil : target)
+                    guard let first = ids.first else {
+                        linkedError = "无法插入页面。请确认目标幻灯片仍在当前课件中。"
+                        return
+                    }
+                    try commitPowerPointImport(updated, reveal: first)
+                }
             } catch {
-                if !task.isCancelled { linkedError = "无法导入这份 PPTX。\n\(error.localizedDescription)" }
+                if !task.isCancelled, session.identity == documentIdentity {
+                    linkedError = "无法导入这份 PowerPoint。\n\(error.localizedDescription)"
+                }
             }
         }
+    }
+
+    private func mergePowerPointPage(_ page: UUID, from source: PowerPointPageImport) {
+        do {
+            var updated = deck
+            guard let first = updated.mergePowerPointPage(page, from: source.deck, onto: source.target).first else {
+                linkedError = "源页没有可插入的对象，或目标页已被删除。"
+                return
+            }
+            try commitPowerPointImport(updated, reveal: source.target)
+            chooseObject(first, extend: false)
+        } catch {
+            linkedError = error.localizedDescription
+        }
+    }
+
+    private func commitPowerPointImport(_ updated: Deck, reveal page: UUID) throws {
+        document.deck = try updated.validated()
+        search = ""
+        slideFilter = .all
+        selectPages([page])
+        if updated.slides.contains(where: { $0.importReport != nil }) { reviewMode = .imported }
     }
 
     private var chapterMinutes: Binding<Int> {
@@ -2657,7 +2710,28 @@ extension PowerPoint {
     }
 }
 
-private enum PhotoStorage {
+enum PhotoStorage {
+    static func pastedImage(from pasteboard: NSPasteboard) -> CGImage? {
+        let imageTypes = (pasteboard.types ?? []).filter { UTType($0.rawValue)?.conforms(to: .image) == true }
+        let preferred: [NSPasteboard.PasteboardType] = [.png, .tiff]
+        for type in preferred + imageTypes.filter({ !preferred.contains($0) }) {
+            if let data = pasteboard.data(forType: type),
+               let source = CGImageSourceCreateWithData(data as CFData, nil), let image = thumbnail(source) {
+                return image
+            }
+        }
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true,
+            .urlReadingContentsConformToTypes: [UTType.image.identifier]
+        ]
+        for case let url as URL in pasteboard.readObjects(forClasses: [NSURL.self], options: options) ?? [] {
+            if let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = thumbnail(source) {
+                return image
+            }
+        }
+        return nil
+    }
+
     static func thumbnail(_ source: CGImageSource) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

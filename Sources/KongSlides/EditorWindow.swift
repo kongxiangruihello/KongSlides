@@ -76,6 +76,14 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         session.pageJumpRequest = UUID()
     }
 
+    @objc private func paste(_ sender: Any?) {
+        if let textEditor = window?.firstResponder as? NSTextView {
+            textEditor.paste(sender)
+        } else if session.screen == .editor {
+            session.pasteRequest = UUID()
+        }
+    }
+
     @objc private func save(_ sender: Any?) { requestSave(asCopy: false) }
     @objc private func saveAs(_ sender: Any?) { requestSave(asCopy: true) }
     @objc private func savePowerPointCopy(_ sender: Any?) { requestSave(asCopy: true, format: .powerPoint) }
@@ -182,7 +190,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         edit.addItem(.separator())
         item(edit, "剪切", #selector(NSText.cut(_:)), "x")
         item(edit, "复制", #selector(NSText.copy(_:)), "c")
-        item(edit, "粘贴", #selector(NSText.paste(_:)), "v")
+        item(edit, "粘贴", #selector(paste(_:)), "v", target: self)
         item(edit, "全选", #selector(NSText.selectAll(_:)), "a")
 
         let navigation = addMenu("导航")

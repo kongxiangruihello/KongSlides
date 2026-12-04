@@ -74,7 +74,7 @@ struct SlideClipboard: Codable {
         return Self(slides: value.slides, images: value.images, canvas: canvas)
     }
 
-    func copies(into deck: inout Deck) -> [Slide] {
+    func copies(into deck: inout Deck, preservingImportReport: Bool = false) -> [Slide] {
         var assetMap: [UUID: UUID] = [:]
         for (id, data) in images {
             let target = deck.images[id].map { $0 != data } == true ? UUID() : id
@@ -86,9 +86,17 @@ struct SlideClipboard: Codable {
         return slides.map { slide in
             var copy = slide
             copy.id = UUID()
-            copy.importReport = nil
             var groups: [UUID: UUID] = [:]
             let ids = Dictionary(uniqueKeysWithValues: slide.objects.map { ($0.id, UUID()) })
+            if preservingImportReport, let report = slide.importReport {
+                copy.importReport = .init(sourceName: report.sourceName, sourcePage: report.sourcePage,
+                                          diagnostics: report.diagnostics.map { diagnostic in
+                    .init(kind: diagnostic.kind, detail: diagnostic.detail, objectID: diagnostic.objectID.flatMap { ids[$0] },
+                          recordedImpact: diagnostic.impact)
+                }, repair: report.repair)
+            } else {
+                copy.importReport = nil
+            }
             copy.objects = slide.objects.map { object in
                 var result = source.fitting(object, into: target)
                 result.id = ids[object.id] ?? UUID()

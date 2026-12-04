@@ -64,6 +64,7 @@ final class EditorFileSession {
     var error: String?
     var exportReceipt: ExportReceipt?
     var pageJumpRequest = UUID()
+    var pasteRequest = UUID()
     enum HomeAction { case preflight, rehearsal, classroomPackage }
     struct HomeActionRequest: Equatable {
         let id = UUID()
