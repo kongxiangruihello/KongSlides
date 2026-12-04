@@ -26,8 +26,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SOURCE_COMMIT: f1a55d62e238c3dfdef51ceb74e00c0b2676ae8e
-      BUILD_RUN: "47367576553"
+      SOURCE_COMMIT: 77b6781da3746746ed0e48f4714d671e6cbe1c69
+      BUILD_RUN: "47448786719"
     steps:
       - uses: actions/checkout@v4
       - name: Download the tested build
@@ -48,8 +48,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SOURCE_COMMIT: f1a55d62e238c3dfdef51ceb74e00c0b2676ae8e
-      BUILD_RUN: "47367576553"
+      SOURCE_COMMIT: 77b6781da3746746ed0e48f4714d671e6cbe1c69
+      BUILD_RUN: "47448786719"
       EXPECTED_SHA256: ${{ needs.desktop_smoke.outputs.sha256 }}
     steps:
       - name: Verify the macOS build and prepare assets
