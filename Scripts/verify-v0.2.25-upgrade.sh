@@ -147,7 +147,7 @@ upgrade() {
         open -a "$target" "$root/Mouse.kongslides"
         mouse_result=0
         "$root/mouse" "$next" C1795999-C64C-4109-B7A3-851529905CE1 C1795999-C64C-4109-B7A3-851529905CE2 C1795999-C64C-4109-B7A3-851529905CE3 C1795999-C64C-4109-B7A3-851529905CEC C1795999-C64C-4109-B7A3-851529905CF0 || mouse_result=$?
-        if [[ "$mouse_result" != 0 && "$mouse_result" != 77 ]]; then return "$mouse_result"; fi
+        if [[ "$mouse_result" != 0 ]]; then return "$mouse_result"; fi
         if [[ "$mouse_result" == 0 ]]; then
             open -a "$target" "$root/Second.kongslides"
             "$root/mouse" "$next" --paste-image

@@ -113,14 +113,21 @@ func verifySelectionRevealsClippedCard(_ id: String) {
     guard let list = waitFor("sidebar-list"), let viewport = boundsOf(list) else {
         fail("Could not locate sidebar viewport for clipped-card test.")
     }
+    guard let initial = find(identifier), let fullCard = boundsOf(initial) else {
+        fail("Could not locate the full card before scrolling.")
+    }
+    print("Clipping test for \(identifier), full card \(fullCard), viewport \(viewport)")
     let pointer = CGPoint(x: viewport.midX, y: viewport.midY)
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
             mouseCursorPosition: pointer, mouseButton: .left)?.post(tap: .cghidEventTap)
-    for _ in 0..<32 {
+    for step in 0..<28 {
         if let item = find(identifier), let bounds = boundsOf(item) {
+            if step < 20 { print("Clipping test, scroll step \(step), card \(bounds)") }
             let visibleTop = max(viewport.minY, bounds.minY)
             let visibleBottom = min(viewport.maxY, bounds.maxY)
-            if bounds.minY < viewport.minY - 6, visibleBottom - visibleTop > 26 {
+            let clippedAtTop = bounds.minY < viewport.minY - 5
+                || (bounds.minY <= viewport.minY + 8 && bounds.height < fullCard.height - 6)
+            if clippedAtTop, visibleBottom - visibleTop > 22 {
                 let y = ((visibleTop + visibleBottom) / 2 - bounds.minY) / bounds.height
                 clickElement(identifier, x: 0.5, y: y)
                 guard waitFor("editor-canvas-" + id) != nil, waitFor("editor-notes-" + id) != nil else {
@@ -128,7 +135,8 @@ func verifySelectionRevealsClippedCard(_ id: String) {
                 }
                 for _ in 0..<40 {
                     if let updated = find(identifier), let restored = boundsOf(updated),
-                       restored.minY >= viewport.minY - 1, restored.maxY <= viewport.maxY + 1 {
+                       restored.minY >= viewport.minY - 1, restored.maxY <= viewport.maxY + 1,
+                       restored.height >= fullCard.height - 2 {
                         print("Clipped thumbnail selection revealed its full card: \(restored)")
                         return
                     }
@@ -136,14 +144,16 @@ func verifySelectionRevealsClippedCard(_ id: String) {
                 }
                 fail("The selected card remained clipped: initial card \(bounds), sidebar \(viewport).")
             }
+        } else if step < 20 {
+            print("Clipping test, scroll step \(step), card is outside the accessibility tree.")
         }
         let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                             wheel1: -14, wheel2: 0, wheel3: 0)
+                             wheel1: -18, wheel2: 0, wheel3: 0)
         scroll?.location = pointer
         scroll?.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.12)
     }
-    fail("Could not make the first card partially visible for the regression check.")
+    fail("Could not make the test card partially visible for the regression check.")
 }
 
 func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
@@ -214,7 +224,7 @@ click(pages[0], x: 0.47, y: 0.90)
 click(pages[2], x: 0.94, y: 0.92)
 print("Desktop thumbnail, title and row whitespace verified.")
 
-verifySelectionRevealsClippedCard(pages[0])
+verifySelectionRevealsClippedCard(pages[1])
 
 scrollTo(pages[3], down: true)
 click(pages[3], x: 0.45, y: 0.42)
