@@ -70,6 +70,7 @@ struct EditorView: View {
     @State private var locatedObject: UUID?
     @State private var locateTask: Task<Void, Never>?
     @State private var sidebarVisibleChapter: UUID?
+    @State private var sidebarCards = SidebarCards()
     @State private var hiddenObjects: Set<UUID> = []
     @State private var renameTarget: SlideObject?
     @State private var objectName = ""
@@ -670,7 +671,7 @@ struct EditorView: View {
                     Button {
                         if collapsedSections.contains(row.id) { collapsedSections.remove(row.id) }
                         else { collapsedSections.insert(row.id) }
-                        selectPages([row.id], reveal: false)
+                        selectPages([row.id], reveal: !sidebarCards.reveal(row.id))
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: collapsedSections.contains(row.id) ? "chevron.right" : "chevron.down")
@@ -687,14 +688,15 @@ struct EditorView: View {
                     Text(row.section).font(.caption.weight(.semibold)).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
+            let isCurrent = row.id == slide.id
+            let isSelected = isCurrent || selectedPageIDs.contains(row.id)
             Button { chooseSidebarPage(row.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     SlideSurface(slide: row, images: deck.images, canvas: deck.pageCanvas,
                                  imageCache: imageCache, thumbnail: true)
+                        .frame(maxHeight: 156)
                         .clipShape(.rect(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(
-                            row.id == slide.id ? Color.accentColor : .secondary.opacity(0.24),
-                            lineWidth: row.id == slide.id ? 3 : 1))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.24)))
                         .accessibilityHidden(true)
                     HStack(spacing: 7) {
                         Text(String(format: "%02d", position + 1)).monospacedDigit()
@@ -715,18 +717,24 @@ struct EditorView: View {
                         snippet.font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isSelected ? Color.accentColor.opacity(isCurrent ? 0.17 : 0.09) : .clear,
+                            in: .rect(cornerRadius: 7))
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color.accentColor.opacity(isCurrent ? 1 : 0.55), lineWidth: isCurrent ? 2 : 1)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .contentShape(Rectangle())
-                .background(
-                    row.id == slide.id ? Color.accentColor.opacity(0.20) : selectedPages.contains(row.id) ? Color.accentColor.opacity(0.10) : .clear,
-                    in: .rect(cornerRadius: 5)
-                )
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(row.id == slide.id ? .isSelected : [])
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("slide-thumbnail-" + row.id.uuidString)
+            .background(SidebarCardPosition(id: row.id, cards: sidebarCards).allowsHitTesting(false))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ClassroomRowDrag(enabled: canReorderRows, destinationLabel: pageDropTarget == row.id ? dropLocation(row.id) : nil,
@@ -1659,7 +1667,7 @@ struct EditorView: View {
                                              selected: selectedPages.isEmpty ? [slide.id] : selectedPages,
                                              anchor: pageSelectionAnchor ?? slide.id)
         selection.click(id, in: visible, mode: mode)
-        activatePages(selection, reveal: false)
+        activatePages(selection, reveal: !sidebarCards.reveal(selection.current))
     }
 
     private func selectPages(_ ids: [UUID], reveal: Bool = true) {
@@ -2671,6 +2679,44 @@ struct EditorView: View {
         }
     }
 
+}
+
+@MainActor
+private final class SidebarCards {
+    private let views = NSMapTable<NSUUID, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
+
+    func register(_ view: NSView, for id: UUID) {
+        views.setObject(view, forKey: id as NSUUID)
+    }
+
+    func reveal(_ id: UUID) -> Bool {
+        guard let card = views.object(forKey: id as NSUUID),
+              let scrollView = card.enclosingScrollView, !card.bounds.isEmpty else { return false }
+        let clip = scrollView.contentView
+        let cardBounds = card.convert(card.bounds, to: clip)
+        let viewport = clip.bounds
+        guard cardBounds.minY < viewport.minY || cardBounds.maxY > viewport.maxY else { return true }
+        var destination = viewport
+        destination.origin.y = cardBounds.midY - viewport.height / 2
+        clip.scroll(to: clip.constrainBoundsRect(destination).origin)
+        scrollView.reflectScrolledClipView(clip)
+        return true
+    }
+}
+
+private struct SidebarCardPosition: NSViewRepresentable {
+    let id: UUID
+    let cards: SidebarCards
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        cards.register(view, for: id)
+    }
 }
 
 private struct SidebarRowPositions: PreferenceKey {
