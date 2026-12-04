@@ -70,6 +70,8 @@ struct EditorView: View {
     @State private var locatedObject: UUID?
     @State private var locateTask: Task<Void, Never>?
     @State private var sidebarVisibleChapter: UUID?
+    @State private var sidebarCardFrames: [UUID: CGRect] = [:]
+    @State private var sidebarViewportHeight: CGFloat = 0
     @State private var hiddenObjects: Set<UUID> = []
     @State private var renameTarget: SlideObject?
     @State private var objectName = ""
@@ -670,7 +672,7 @@ struct EditorView: View {
                     Button {
                         if collapsedSections.contains(row.id) { collapsedSections.remove(row.id) }
                         else { collapsedSections.insert(row.id) }
-                        selectPages([row.id], reveal: false)
+                        selectPages([row.id], reveal: needsSidebarReveal(row.id))
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: collapsedSections.contains(row.id) ? "chevron.right" : "chevron.down")
@@ -687,14 +689,15 @@ struct EditorView: View {
                     Text(row.section).font(.caption.weight(.semibold)).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
+            let isCurrent = row.id == slide.id
+            let isSelected = isCurrent || selectedPageIDs.contains(row.id)
             Button { chooseSidebarPage(row.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     SlideSurface(slide: row, images: deck.images, canvas: deck.pageCanvas,
                                  imageCache: imageCache, thumbnail: true)
+                        .frame(maxHeight: 156)
                         .clipShape(.rect(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(
-                            row.id == slide.id ? Color.accentColor : .secondary.opacity(0.24),
-                            lineWidth: row.id == slide.id ? 3 : 1))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.24)))
                         .accessibilityHidden(true)
                     HStack(spacing: 7) {
                         Text(String(format: "%02d", position + 1)).monospacedDigit()
@@ -715,18 +718,29 @@ struct EditorView: View {
                         snippet.font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isSelected ? Color.accentColor.opacity(isCurrent ? 0.17 : 0.09) : .clear,
+                            in: .rect(cornerRadius: 7))
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color.accentColor.opacity(isCurrent ? 1 : 0.55), lineWidth: isCurrent ? 2 : 1)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .contentShape(Rectangle())
-                .background(
-                    row.id == slide.id ? Color.accentColor.opacity(0.20) : selectedPages.contains(row.id) ? Color.accentColor.opacity(0.10) : .clear,
-                    in: .rect(cornerRadius: 5)
-                )
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(row.id == slide.id ? .isSelected : [])
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("slide-thumbnail-" + row.id.uuidString)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: SidebarCardFrames.self,
+                                           value: [row.id: geometry.frame(in: .named("sidebar-viewport"))])
+                }.allowsHitTesting(false)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ClassroomRowDrag(enabled: canReorderRows, destinationLabel: pageDropTarget == row.id ? dropLocation(row.id) : nil,
@@ -1659,7 +1673,12 @@ struct EditorView: View {
                                              selected: selectedPages.isEmpty ? [slide.id] : selectedPages,
                                              anchor: pageSelectionAnchor ?? slide.id)
         selection.click(id, in: visible, mode: mode)
-        activatePages(selection, reveal: false)
+        activatePages(selection, reveal: needsSidebarReveal(selection.current))
+    }
+
+    private func needsSidebarReveal(_ page: UUID) -> Bool {
+        guard let frame = sidebarCardFrames[page], sidebarViewportHeight > 0 else { return true }
+        return frame.minY < -0.5 || frame.maxY > sidebarViewportHeight + 0.5
     }
 
     private func selectPages(_ ids: [UUID], reveal: Bool = true) {
@@ -2582,6 +2601,13 @@ struct EditorView: View {
             .listStyle(.sidebar)
             .coordinateSpace(name: "sidebar-viewport")
             .accessibilityIdentifier("sidebar-list")
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: SidebarViewportHeight.self, value: geometry.size.height)
+                }.allowsHitTesting(false)
+            }
+            .onPreferenceChange(SidebarCardFrames.self) { sidebarCardFrames = $0 }
+            .onPreferenceChange(SidebarViewportHeight.self) { sidebarViewportHeight = $0 }
             .onPreferenceChange(SidebarRowPositions.self) { positions in
                 let visible = positions.filter { $0.value >= -8 }.min { $0.value < $1.value }?.key
                 sidebarVisibleChapter = visible
@@ -2671,6 +2697,22 @@ struct EditorView: View {
         }
     }
 
+}
+
+private struct SidebarCardFrames: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, newer in newer })
+    }
+}
+
+private struct SidebarViewportHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
 
 private struct SidebarRowPositions: PreferenceKey {
