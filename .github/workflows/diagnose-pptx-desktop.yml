@@ -28,32 +28,35 @@ jobs:
           cp fixtures/Windows-classroom.pptx fixtures/OriginalWithNotes.pptx
           python3 - <<'PY'
           import re
+          from copy import copy
           from zipfile import ZipFile, ZIP_DEFLATED
           from pathlib import Path
           with ZipFile('fixtures/OriginalWithNotes.pptx') as original:
-              for name, notes in [('WithNotes',True),('WithoutNotes',False)]:
+              for name, notes in [('WithNotes','all'),('UnusedNotesMaster','master'),('WithoutNotes','none')]:
                   for clean in (False,True):
                       with ZipFile('fixtures/'+name+('Clean' if clean else 'Raw')+'.pptx','w',ZIP_DEFLATED) as z:
                           for info in original.infolist():
                               path = info.filename
                               if clean and info.is_dir():
                                   continue
-                              if not notes and ('/notesSlides/' in path or '/notesMasters/' in path):
+                              if (notes != 'all' and '/notesSlides/' in path) or (notes == 'none' and '/notesMasters/' in path):
                                   continue
                               data = original.read(path)
-                              if not notes:
-                                  data = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override [^>]*notes(?:Slides|Masters)/[^>]*?/>|<Relationship [^>]*?/notes(?:Master|Slide)"[^>]*?/>', b'', data)
-                              z.writestr(path if clean else info, data)
+                              if notes != 'all':
+                                  data = re.sub(rb'<Override [^>]*notesSlides/[^>]*?/>|<Relationship [^>]*?/notesSlide"[^>]*?/>', b'', data)
+                              if notes == 'none':
+                                  data = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override [^>]*notesMasters/[^>]*?/>|<Relationship [^>]*?/notesMaster"[^>]*?/>', b'', data)
+                              z.writestr(path if clean else copy(info), data)
           PY
       - name: Observe how PowerPoint opens the packages
         run: |
           mkdir -p evidence
-          for f in WithNotesRaw WithNotesClean WithoutNotesRaw WithoutNotesClean; do
+          for f in OriginalWithNotes WithNotesClean UnusedNotesMasterRaw UnusedNotesMasterClean WithoutNotesClean; do
             killall 'Microsoft PowerPoint' 2>/dev/null || true
             open -a 'Microsoft PowerPoint' "$PWD/fixtures/$f.pptx"
             sleep 15
-            osascript -e 'tell application "System Events" to get {name, role} of every window of application process "Microsoft PowerPoint"' || true
-            osascript -e 'tell application "Microsoft PowerPoint" to get name of every presentation' || true
+            perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "System Events" to get {name, role} of every window of application process "Microsoft PowerPoint"' || true
+            perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "Microsoft PowerPoint" to get name of every presentation' || true
             screencapture -x "evidence/$f.png" || true
           done
       - uses: actions/upload-artifact@v4
