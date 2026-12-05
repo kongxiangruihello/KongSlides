@@ -41,7 +41,7 @@ enum PowerPoint {
         let zip = Process()
         zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         zip.currentDirectoryURL = package
-        zip.arguments = ["-q", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
+        zip.arguments = ["-q", "-X", "-D", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
         zip.standardOutput = FileHandle.nullDevice
         zip.standardError = FileHandle.nullDevice
         try zip.run()
@@ -51,13 +51,19 @@ enum PowerPoint {
     }
 
     private static func parts(for deck: Deck) -> [Part] {
+        let hasNotes = deck.slides.contains { !$0.speakerNotes.isEmpty }
+        var presentationLinks = [("slideMaster", "slideMasters/slideMaster1.xml")]
+        if hasNotes { presentationLinks.append(("notesMaster", "notesMasters/notesMaster1.xml")) }
+        let firstSlideRelationship = presentationLinks.count + 1
         let slideIDs = deck.slides.indices.map {
-            "<p:sldId id=\"\($0 + 256)\" r:id=\"rId\($0 + 3)\"/>"
+            "<p:sldId id=\"\($0 + 256)\" r:id=\"rId\($0 + firstSlideRelationship)\"/>"
         }.joined()
+        presentationLinks += deck.slides.indices.map { ("slide", "slides/slide\($0 + 1).xml") }
+        let notesMasterID = hasNotes ? "<p:notesMasterIdLst><p:notesMasterId r:id=\"rId2\"/></p:notesMasterIdLst>" : ""
         let presenter = """
         <p:presentation \(namespace)>
         <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
-        <p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst>
+        \(notesMasterID)
         <p:sldIdLst>\(slideIDs)</p:sldIdLst>
         <p:sldSz cx="\(emu(deck.pageCanvas.width))" cy="\(emu(deck.pageCanvas.height))"/>
         <p:notesSz cx="6858000" cy="9144000"/>
@@ -66,20 +72,21 @@ enum PowerPoint {
         var all: [Part] = [
             Part("_rels/.rels", relations([("officeDocument", "ppt/presentation.xml")])),
             Part("ppt/presentation.xml", presenter, type: "presentation.main"),
-            Part("ppt/_rels/presentation.xml.rels", relations([
-                ("slideMaster", "slideMasters/slideMaster1.xml"),
-                ("notesMaster", "notesMasters/notesMaster1.xml")
-            ] + deck.slides.indices.map { ("slide", "slides/slide\($0 + 1).xml") })),
+            Part("ppt/_rels/presentation.xml.rels", relations(presentationLinks)),
             Part("ppt/slideMasters/slideMaster1.xml", master, type: "slideMaster"),
             Part("ppt/slideMasters/_rels/slideMaster1.xml.rels",
                  relations([("slideLayout", "../slideLayouts/slideLayout1.xml"), ("theme", "../theme/theme1.xml")])),
             Part("ppt/slideLayouts/slideLayout1.xml", layout, type: "slideLayout"),
             Part("ppt/slideLayouts/_rels/slideLayout1.xml.rels",
                  relations([("slideMaster", "../slideMasters/slideMaster1.xml")])),
-            Part("ppt/notesMasters/notesMaster1.xml", notesMaster, type: "notesMaster"),
-            Part("ppt/notesMasters/_rels/notesMaster1.xml.rels", relations([("theme", "../theme/theme1.xml")])),
             Part("ppt/theme/theme1.xml", theme, type: "theme")
         ]
+        if hasNotes {
+            all.append(Part("ppt/notesMasters/notesMaster1.xml", notesMaster, type: "notesMaster"))
+            // PowerPoint expects independent theme parts for the slide and notes masters.
+            all.append(Part("ppt/notesMasters/_rels/notesMaster1.xml.rels", relations([("theme", "../theme/theme2.xml")])))
+            all.append(Part("ppt/theme/theme2.xml", theme, type: "theme"))
+        }
         for (index, sourceSlide) in deck.slides.enumerated() {
             var slide = sourceSlide
             slide.resolveConnectorAttachments()
