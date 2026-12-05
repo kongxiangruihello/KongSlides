@@ -1,0 +1,56 @@
+name: Promote verified KongSlides v0.2.26
+on:
+  push:
+    branches: [publish-v0.2.26]
+permissions:
+  actions: read
+  contents: write
+concurrency: kongslides-publish-v0.2.26
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_COMMIT: 6a447568d3fcfd5328bd9d5f4cc25bf5132ecce5
+      BUILD_RUN: "47456926025"
+    steps:
+      - name: Validate the tested build and download its archive
+        shell: bash
+        run: |
+          gh run view "$BUILD_RUN" --json headSha,jobs | jq -e --arg sha "$SOURCE_COMMIT" '
+            .headSha == $sha and
+            any(.jobs[]; .name == "macos" and .conclusion == "success") and
+            any(.jobs[]; .name == "Verify classroom PPTX package on Windows" and .conclusion == "success")'
+          gh run download "$BUILD_RUN" --name KongSlides-0.2.26-macOS-preview --dir publish
+          cd publish
+          sha256sum --check SHA256SUMS
+          unzip -tq KongSlides-0.2.26-macOS-preview.zip
+      - name: Publish the draft and verify its assets
+        working-directory: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.2.26
+          repo="repos/$GH_REPO"
+          release="$(gh api "$repo/releases?per_page=20" --jq ".[] | select(.tag_name == \"$tag\")")"
+          jq -e --arg sha "$SOURCE_COMMIT" --arg tag "$tag" '
+            .tag_name == $tag and .target_commitish == $sha and .prerelease == true' <<< "$release"
+          release_id="$(jq -er .id <<< "$release")"
+          if ref="$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
+            [[ "$ref" == "$SOURCE_COMMIT" ]]
+          fi
+          for asset in KongSlides-0.2.26-macOS-preview.zip SHA256SUMS; do
+            remote="$(gh api "$repo/releases/$release_id" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            if [[ -z "$remote" ]]; then
+              [[ "$(jq -r .draft <<< "$release")" == true ]]
+              gh api --method POST -H 'Content-Type: application/octet-stream' \
+                "https://uploads.github.com/$repo/releases/$release_id/assets?name=$asset" --input "$asset" --jq .name
+              remote="$(gh api "$repo/releases/$release_id" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            fi
+            [[ "$remote" == "sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
+          done
+          gh api --method PATCH "$repo/releases/$release_id" -f tag_name="$tag" -f target_commitish="$SOURCE_COMMIT" \
+            -F draft=false -F prerelease=true -f make_latest=false --jq '{html_url,draft,prerelease,assets:[.assets[].name]}'
+          [[ "$(gh api "$repo/commits/$tag" --jq .sha)" == "$SOURCE_COMMIT" ]]
