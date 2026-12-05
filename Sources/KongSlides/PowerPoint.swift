@@ -59,6 +59,7 @@ enum PowerPoint {
             "<p:sldId id=\"\($0 + 256)\" r:id=\"rId\($0 + firstSlideRelationship)\"/>"
         }.joined()
         presentationLinks += deck.slides.indices.map { ("slide", "slides/slide\($0 + 1).xml") }
+        presentationLinks.append(("presProps", "presProps.xml"))
         let notesMasterID = hasNotes ? "<p:notesMasterIdLst><p:notesMasterId r:id=\"rId2\"/></p:notesMasterIdLst>" : ""
         let presenter = """
         <p:presentation \(namespace)>
@@ -73,6 +74,7 @@ enum PowerPoint {
             Part("_rels/.rels", relations([("officeDocument", "ppt/presentation.xml")])),
             Part("ppt/presentation.xml", presenter, type: "presentation.main"),
             Part("ppt/_rels/presentation.xml.rels", relations(presentationLinks)),
+            Part("ppt/presProps.xml", "<p:presentationPr \(namespace)/>", type: "presentationProperties"),
             Part("ppt/slideMasters/slideMaster1.xml", master, type: "slideMaster"),
             Part("ppt/slideMasters/_rels/slideMaster1.xml.rels",
                  relations([("slideLayout", "../slideLayouts/slideLayout1.xml"), ("theme", "../theme/theme1.xml")])),
