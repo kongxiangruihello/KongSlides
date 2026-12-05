@@ -50,6 +50,11 @@ final class DeckTests: XCTestCase {
         let notes = try unzip(url, "ppt/notesSlides/notesSlide1.xml")
         XCTAssertTrue(notes.contains("第二段讲稿"))
         XCTAssertTrue(notes.contains("<p:ph type=\"body\""))
+        let slideMasterRelations = try unzip(url, "ppt/slideMasters/_rels/slideMaster1.xml.rels")
+        let notesMasterRelations = try unzip(url, "ppt/notesMasters/_rels/notesMaster1.xml.rels")
+        XCTAssertTrue(slideMasterRelations.contains("../theme/theme1.xml"))
+        XCTAssertTrue(notesMasterRelations.contains("../theme/theme2.xml"))
+        XCTAssertTrue(try unzip(url, "ppt/theme/theme2.xml").contains("<a:theme"))
         let relations = try unzip(url, "ppt/slides/_rels/slide1.xml.rels")
         XCTAssertTrue(relations.contains("../media/\(imageID.uuidString).png"))
 
