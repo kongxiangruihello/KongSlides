@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Microsoft PowerPoint
         run: |
+          defaults write com.microsoft.autoupdate2 IgnoreUIOpenAfterInstall -bool true
+          defaults write com.microsoft.autoupdate2 AcknowledgedDataCollectionPolicy -string RequiredDataOnly
+          defaults write com.microsoft.office OfficeAutoSignIn -bool true
           curl --fail --location --retry 2 --max-time 240 'https://go.microsoft.com/fwlink/?linkid=525136' --output "$RUNNER_TEMP/PowerPoint.pkg"
           pkgutil --check-signature "$RUNNER_TEMP/PowerPoint.pkg"
           sudo installer -pkg "$RUNNER_TEMP/PowerPoint.pkg" -target /
@@ -59,17 +62,48 @@ jobs:
                           z.writestr(path, data)
                       z.writestr('ppt/theme/theme2.xml', src.read('ppt/theme/theme1.xml'))
           PY
-      - name: Observe how PowerPoint opens the packages
+      - name: Observe native PowerPoint windows and repair prompts
         run: |
           mkdir -p evidence
-          for f in SeparateTheme WithoutNotesClean UnusedSeparateTheme; do
+          cat > "$RUNNER_TEMP/office-observe.swift" <<'SWIFT'
+          import AppKit
+          import ApplicationServices
+          
+          let identifier = "com.microsoft.Powerpoint"
+          guard let app = NSWorkspace.shared.runningApplications.first(where: {
+              $0.bundleIdentifier?.lowercased() == identifier.lowercased()
+          }) else { print("PowerPoint process absent"); exit(1) }
+          print("Accessibility trusted:", AXIsProcessTrusted())
+          func read(_ item: AXUIElement, _ key: String) -> CFTypeRef? {
+              var value: CFTypeRef?
+              return AXUIElementCopyAttributeValue(item, key as CFString, &value) == .success ? value : nil
+          }
+          let ax = AXUIElementCreateApplication(app.processIdentifier)
+          let windows = read(ax, "AXWindows") as? [AXUIElement] ?? []
+          var stack = windows.map { ($0, 0) }
+          var budget = 2500
+          while let (item, depth) = stack.popLast(), budget > 0 {
+              budget -= 1
+              let role = read(item, "AXRole") as? String ?? ""
+              let title = read(item, "AXTitle") as? String ?? ""
+              let detail = read(item, "AXDescription") as? String ?? ""
+              let value = read(item, "AXValue") as? String ?? ""
+              if !title.isEmpty || !detail.isEmpty || !value.isEmpty || depth == 0 {
+                  print(String(repeating: " ", count: depth), role, title, detail, String(value.prefix(210)))
+              }
+              if depth < 12, let children = read(item, "AXChildren") as? [AXUIElement] {
+                  stack += children.reversed().map { ($0, depth + 1) }
+              }
+          }
+          SWIFT
+          swiftc "$RUNNER_TEMP/office-observe.swift" -o "$RUNNER_TEMP/office-observe"
+          for f in OriginalWithNotes UnusedNotesMasterRaw SeparateTheme WithoutNotesClean; do
+            echo "=== $f ==="
             killall 'Microsoft PowerPoint' 2>/dev/null || true
             open -a 'Microsoft PowerPoint' "$PWD/fixtures/$f.pptx"
-            sleep 15
+            sleep 12
             screencapture -x "evidence/$f.png" || true
-            perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "System Events" to get {name, role} of every window of application process "Microsoft PowerPoint"' || true
-            perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "Microsoft PowerPoint" to get name of every presentation' || true
-            screencapture -x "evidence/$f.png" || true
+            "$RUNNER_TEMP/office-observe" | tee "evidence/$f.txt"
           done
       - uses: actions/upload-artifact@v4
         if: always()
