@@ -30,8 +30,8 @@ jobs:
           app=dist/KongSlides.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.2.26
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = 32
-          lipo -verify_arch arm64 "$app/Contents/MacOS/KongSlides"
-          lipo -verify_arch arm64 "$app/Contents/Helpers/KongSlidesUpdater"
+          lipo "$app/Contents/MacOS/KongSlides" -verify_arch arm64
+          lipo "$app/Contents/Helpers/KongSlidesUpdater" -verify_arch arm64
           ditto -c -k --keepParent "$app" dist/KongSlides-0.2.26-macOS-preview.zip
           mkdir -p "$RUNNER_TEMP/verify-archive"
           ditto -x -k dist/KongSlides-0.2.26-macOS-preview.zip "$RUNNER_TEMP/verify-archive"
@@ -100,11 +100,11 @@ jobs:
           fi
           [[ "$target" == "$GITHUB_SHA" ]]
           for asset in "$zip" SHA256SUMS; do
-            remote_digest="$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            remote_digest="$(gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | select(.name == \"$asset\") | .digest")"
             if [[ -z "$remote_digest" ]]; then
               [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
               gh release upload "$tag" "$asset"
-              remote_digest="$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+              remote_digest="$(gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | select(.name == \"$asset\") | .digest")"
             fi
             local_digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
             [[ "$remote_digest" == "$local_digest" ]]
