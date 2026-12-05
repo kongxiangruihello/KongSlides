@@ -1,112 +1,100 @@
-name: Diagnose PPTX on PowerPoint for Mac
+name: Compare required PPTX presentation properties in PowerPoint
 on:
   push:
     branches: [codex/verify-pptx-desktop]
+    paths: [.github/workflows/diagnose-pptx-desktop.yml]
 permissions:
-  contents: read
   actions: read
+  contents: read
 jobs:
   powerpoint:
     runs-on: macos-26
-    timeout-minutes: 16
+    timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Microsoft PowerPoint
+      - name: Install official PowerPoint on the test Mac
         run: |
           defaults write com.microsoft.autoupdate2 IgnoreUIOpenAfterInstall -bool true
           defaults write com.microsoft.autoupdate2 AcknowledgedDataCollectionPolicy -string RequiredDataOnly
           defaults write com.microsoft.office OfficeAutoSignIn -bool true
-          curl --fail --location --retry 2 --max-time 240 'https://go.microsoft.com/fwlink/?linkid=525136' --output "$RUNNER_TEMP/PowerPoint.pkg"
+          curl -fLsS --retry 2 --max-time 240 'https://go.microsoft.com/fwlink/?linkid=525136' -o "$RUNNER_TEMP/PowerPoint.pkg"
           pkgutil --check-signature "$RUNNER_TEMP/PowerPoint.pkg"
           sudo installer -pkg "$RUNNER_TEMP/PowerPoint.pkg" -target /
-          test -d '/Applications/Microsoft PowerPoint.app'
-          defaults write com.microsoft.Powerpoint kSubUIAppCompletedFirstRunSetup1507 -bool true
-          defaults write com.microsoft.Powerpoint ShowWhatsNewOnLaunch -bool false
-          defaults write com.microsoft.Powerpoint SendAllTelemetryEnabled -bool false
-      - name: Prepare package variants
+      - name: Generate the two synthetic comparison files
         run: |
-          gh run download 47448786719 --name KongSlides-Windows-classroom --dir fixtures
-          cp fixtures/Windows-classroom.pptx fixtures/OriginalWithNotes.pptx
+          gh run download 47456926025 --name KongSlides-Windows-classroom --dir fixtures
           python3 - <<'PY'
-          import re
-          from copy import copy
           from zipfile import ZipFile, ZIP_DEFLATED
-          from pathlib import Path
-          with ZipFile('fixtures/OriginalWithNotes.pptx') as original:
-              for name, notes in [('WithNotes','all'),('UnusedNotesMaster','master'),('WithoutNotes','none')]:
-                  for clean in (False,True):
-                      with ZipFile('fixtures/'+name+('Clean' if clean else 'Raw')+'.pptx','w',ZIP_DEFLATED) as z:
-                          for info in original.infolist():
-                              path = info.filename
-                              if clean and info.is_dir():
-                                  continue
-                              if (notes != 'all' and '/notesSlides/' in path) or (notes == 'none' and '/notesMasters/' in path):
-                                  continue
-                              data = original.read(path)
-                              if notes != 'all':
-                                  data = re.sub(rb'<Override [^>]*notesSlides/[^>]*?/>|<Relationship [^>]*?/notesSlide"[^>]*?/>', b'', data)
-                              if notes == 'none':
-                                  data = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override [^>]*notesMasters/[^>]*?/>|<Relationship [^>]*?/notesMaster"[^>]*?/>', b'', data)
-                              z.writestr(path if clean else copy(info), data)
-              for source, target in [('WithNotesClean', 'SeparateTheme'), ('UnusedNotesMasterClean', 'UnusedSeparateTheme')]:
-                  with ZipFile('fixtures/'+source+'.pptx') as src, ZipFile('fixtures/'+target+'.pptx','w',ZIP_DEFLATED) as z:
-                      for path in src.namelist():
-                          data = src.read(path)
-                          if path == '[Content_Types].xml':
-                              override = re.search(rb'<Override PartName="/ppt/theme/theme1.xml"[^>]*/>', data).group()
-                              data = data.replace(override, override + override.replace(b'theme1.xml', b'theme2.xml'))
-                          if path == 'ppt/notesMasters/_rels/notesMaster1.xml.rels':
-                              data = data.replace(b'theme1.xml', b'theme2.xml')
-                          z.writestr(path, data)
-                      z.writestr('ppt/theme/theme2.xml', src.read('ppt/theme/theme1.xml'))
+          import re
+          with ZipFile('fixtures/Windows-classroom.pptx') as src:
+              parts = {n: src.read(n) for n in src.namelist() if '/notes' not in n and n != 'ppt/theme/theme2.xml'}
+          for n in ('[Content_Types].xml', 'ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels', 'ppt/slides/_rels/slide1.xml.rels'):
+              parts[n] = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override PartName="/ppt/(?:notes[^"]+|theme/theme2.xml)"[^>]*?/>|<Relationship [^>]*?/notes(?:Slide|Master)"[^>]*?/>', b'', parts[n])
+          with ZipFile('fixtures/MissingProperties.pptx', 'w', ZIP_DEFLATED) as dst:
+              for n, b in parts.items():
+                  dst.writestr(n, b)
+          parts['[Content_Types].xml'] = parts['[Content_Types].xml'].replace(b'</Types>', b'<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentationProperties+xml"/></Types>')
+          parts['ppt/_rels/presentation.xml.rels'] = parts['ppt/_rels/presentation.xml.rels'].replace(b'</Relationships>', b'<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/></Relationships>')
+          parts['ppt/presProps.xml'] = b'<p:presentationPr xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'
+          with ZipFile('fixtures/WithProperties.pptx', 'w', ZIP_DEFLATED) as dst:
+              for n, b in parts.items():
+                  dst.writestr(n, b)
           PY
-      - name: Observe native PowerPoint windows and repair prompts
+      - name: Observe original and amended presentations
         run: |
           mkdir -p evidence
-          cat > "$RUNNER_TEMP/office-observe.swift" <<'SWIFT'
+          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
           import AppKit
           import ApplicationServices
-          
-          let identifier = "com.microsoft.Powerpoint"
-          guard let app = NSWorkspace.shared.runningApplications.first(where: {
-              $0.bundleIdentifier?.lowercased() == identifier.lowercased()
-          }) else { print("PowerPoint process absent"); exit(1) }
-          print("Accessibility trusted:", AXIsProcessTrusted())
-          func read(_ item: AXUIElement, _ key: String) -> CFTypeRef? {
-              var value: CFTypeRef?
-              return AXUIElementCopyAttributeValue(item, key as CFString, &value) == .success ? value : nil
+          let id = "com.microsoft.Powerpoint"
+          guard let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier?.lowercased() == id.lowercased() }) else { exit(2) }
+          let app = AXUIElementCreateApplication(running.processIdentifier)
+          func value(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+              var result: CFTypeRef?
+              return AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success ? result : nil
           }
-          let ax = AXUIElementCreateApplication(app.processIdentifier)
-          let windows = read(ax, "AXWindows") as? [AXUIElement] ?? []
-          var stack = windows.map { ($0, 0) }
-          var budget = 2500
-          while let (item, depth) = stack.popLast(), budget > 0 {
-              budget -= 1
-              let role = read(item, "AXRole") as? String ?? ""
-              let title = read(item, "AXTitle") as? String ?? ""
-              let detail = read(item, "AXDescription") as? String ?? ""
-              let value = read(item, "AXValue") as? String ?? ""
-              if !title.isEmpty || !detail.isEmpty || !value.isEmpty || depth == 0 {
-                  print(String(repeating: " ", count: depth), role, title, detail, String(value.prefix(210)))
+          let windows = value(app, "AXWindows") as? [AXUIElement] ?? []
+          print("AX trusted:", AXIsProcessTrusted(), "windows:", windows.count)
+          if CommandLine.arguments.contains("--close-welcome") {
+              for window in windows where value(window, "AXTitle") as? String == "PowerPoint" {
+                  if let button = value(window, "AXCloseButton"), CFGetTypeID(button) == AXUIElementGetTypeID() {
+                      let result = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+                      print("Closed initial Office window:", result.rawValue)
+                  }
               }
-              if depth < 12, let children = read(item, "AXChildren") as? [AXUIElement] {
-                  stack += children.reversed().map { ($0, depth + 1) }
+              exit(0)
+          }
+          var queue = windows
+          var index = 0
+          while index < queue.count && index < 2000 {
+              let item = queue[index]
+              index += 1
+              let role = value(item, "AXRole") as? String ?? ""
+              let title = value(item, "AXTitle") as? String ?? ""
+              let desc = value(item, "AXDescription") as? String ?? ""
+              let text = value(item, "AXValue") as? String ?? ""
+              if !title.isEmpty || !desc.isEmpty || !text.isEmpty {
+                  print(role, String(title.prefix(180)), String(desc.prefix(180)), String(text.prefix(180)))
               }
+              queue += value(item, "AXChildren") as? [AXUIElement] ?? []
           }
           SWIFT
-          swiftc "$RUNNER_TEMP/office-observe.swift" -o "$RUNNER_TEMP/office-observe"
-          for f in OriginalWithNotes UnusedNotesMasterRaw SeparateTheme WithoutNotesClean; do
-            echo "=== $f ==="
-            killall 'Microsoft PowerPoint' 2>/dev/null || true
+          swiftc "$RUNNER_TEMP/probe.swift" -o "$RUNNER_TEMP/probe"
+          open -a 'Microsoft PowerPoint'
+          sleep 20
+          screencapture -x evidence/office-startup.png || true
+          "$RUNNER_TEMP/probe" --close-welcome || true
+          sleep 3
+          for f in MissingProperties WithProperties; do
             open -a 'Microsoft PowerPoint' "$PWD/fixtures/$f.pptx"
             sleep 12
             screencapture -x "evidence/$f.png" || true
-            "$RUNNER_TEMP/office-observe" | tee "evidence/$f.txt"
+            "$RUNNER_TEMP/probe" | tee "evidence/$f.txt" || true
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: PowerPoint-desktop-observations
+          name: PowerPoint-properties-comparison
           path: evidence
