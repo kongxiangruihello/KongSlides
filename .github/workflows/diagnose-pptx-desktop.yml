@@ -47,14 +47,26 @@ jobs:
                               if notes == 'none':
                                   data = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override [^>]*notesMasters/[^>]*?/>|<Relationship [^>]*?/notesMaster"[^>]*?/>', b'', data)
                               z.writestr(path if clean else copy(info), data)
+              for source, target in [('WithNotesClean', 'SeparateTheme'), ('UnusedNotesMasterClean', 'UnusedSeparateTheme')]:
+                  with ZipFile('fixtures/'+source+'.pptx') as src, ZipFile('fixtures/'+target+'.pptx','w',ZIP_DEFLATED) as z:
+                      for path in src.namelist():
+                          data = src.read(path)
+                          if path == '[Content_Types].xml':
+                              override = re.search(rb'<Override PartName="/ppt/theme/theme1.xml"[^>]*/>', data).group()
+                              data = data.replace(override, override + override.replace(b'theme1.xml', b'theme2.xml'))
+                          if path == 'ppt/notesMasters/_rels/notesMaster1.xml.rels':
+                              data = data.replace(b'theme1.xml', b'theme2.xml')
+                          z.writestr(path, data)
+                      z.writestr('ppt/theme/theme2.xml', src.read('ppt/theme/theme1.xml'))
           PY
       - name: Observe how PowerPoint opens the packages
         run: |
           mkdir -p evidence
-          for f in OriginalWithNotes WithNotesClean UnusedNotesMasterRaw UnusedNotesMasterClean WithoutNotesClean; do
+          for f in SeparateTheme WithoutNotesClean UnusedSeparateTheme; do
             killall 'Microsoft PowerPoint' 2>/dev/null || true
             open -a 'Microsoft PowerPoint' "$PWD/fixtures/$f.pptx"
             sleep 15
+            screencapture -x "evidence/$f.png" || true
             perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "System Events" to get {name, role} of every window of application process "Microsoft PowerPoint"' || true
             perl -e 'alarm 12; exec @ARGV' osascript -e 'tell application "Microsoft PowerPoint" to get name of every presentation' || true
             screencapture -x "evidence/$f.png" || true
