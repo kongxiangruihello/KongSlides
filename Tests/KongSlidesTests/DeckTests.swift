@@ -43,6 +43,11 @@ final class DeckTests: XCTestCase {
 
         let presentation = try unzip(url, "ppt/presentation.xml")
         XCTAssertTrue(presentation.contains("rId4"))
+        let presentationRelations = try unzip(url, "ppt/_rels/presentation.xml.rels")
+        XCTAssertTrue(presentationRelations.contains("/presProps\" Target=\"presProps.xml\""))
+        XCTAssertTrue(try unzip(url, "ppt/presProps.xml").contains("<p:presentationPr"))
+        let contentTypes = try unzip(url, "\\[Content_Types\\].xml")
+        XCTAssertTrue(contentTypes.contains("PartName=\"/ppt/presProps.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentationProperties+xml\""))
         let exportedSlide = try unzip(url, "ppt/slides/slide1.xml")
         XCTAssertTrue(exportedSlide.contains("礼乐 &amp; 政治 &lt;原文&gt;"))
         XCTAssertTrue(exportedSlide.contains("<p:pic>"))
