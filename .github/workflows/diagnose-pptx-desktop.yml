@@ -1,0 +1,63 @@
+name: Diagnose PPTX on PowerPoint for Mac
+on:
+  push:
+    branches: [codex/verify-pptx-desktop]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  powerpoint:
+    runs-on: macos-26
+    timeout-minutes: 16
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Microsoft PowerPoint
+        run: |
+          curl --fail --location --retry 2 --max-time 240 'https://go.microsoft.com/fwlink/?linkid=525136' --output "$RUNNER_TEMP/PowerPoint.pkg"
+          pkgutil --check-signature "$RUNNER_TEMP/PowerPoint.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/PowerPoint.pkg" -target /
+          test -d '/Applications/Microsoft PowerPoint.app'
+          defaults write com.microsoft.Powerpoint kSubUIAppCompletedFirstRunSetup1507 -bool true
+          defaults write com.microsoft.Powerpoint ShowWhatsNewOnLaunch -bool false
+          defaults write com.microsoft.Powerpoint SendAllTelemetryEnabled -bool false
+      - name: Prepare package variants
+        run: |
+          gh run download 47448786719 --name KongSlides-Windows-classroom --dir fixtures
+          cp fixtures/Windows-classroom.pptx fixtures/OriginalWithNotes.pptx
+          python3 - <<'PY'
+          import re
+          from zipfile import ZipFile, ZIP_DEFLATED
+          from pathlib import Path
+          with ZipFile('fixtures/OriginalWithNotes.pptx') as original:
+              for name, notes in [('WithNotes',True),('WithoutNotes',False)]:
+                  for clean in (False,True):
+                      with ZipFile('fixtures/'+name+('Clean' if clean else 'Raw')+'.pptx','w',ZIP_DEFLATED) as z:
+                          for info in original.infolist():
+                              path = info.filename
+                              if clean and info.is_dir():
+                                  continue
+                              if not notes and ('/notesSlides/' in path or '/notesMasters/' in path):
+                                  continue
+                              data = original.read(path)
+                              if not notes:
+                                  data = re.sub(rb'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>|<Override [^>]*notes(?:Slides|Masters)/[^>]*?/>|<Relationship [^>]*?/notes(?:Master|Slide)"[^>]*?/>', b'', data)
+                              z.writestr(path if clean else info, data)
+          PY
+      - name: Observe how PowerPoint opens the packages
+        run: |
+          mkdir -p evidence
+          for f in WithNotesRaw WithNotesClean WithoutNotesRaw WithoutNotesClean; do
+            killall 'Microsoft PowerPoint' 2>/dev/null || true
+            open -a 'Microsoft PowerPoint' "$PWD/fixtures/$f.pptx"
+            sleep 15
+            osascript -e 'tell application "System Events" to get {name, role} of every window of application process "Microsoft PowerPoint"' || true
+            osascript -e 'tell application "Microsoft PowerPoint" to get name of every presentation' || true
+            screencapture -x "evidence/$f.png" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PowerPoint-desktop-observations
+          path: evidence
