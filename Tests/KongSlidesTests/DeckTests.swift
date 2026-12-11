@@ -43,6 +43,11 @@ final class DeckTests: XCTestCase {
 
         let presentation = try unzip(url, "ppt/presentation.xml")
         XCTAssertTrue(presentation.contains("rId4"))
+        let presentationRelations = try unzip(url, "ppt/_rels/presentation.xml.rels")
+        XCTAssertTrue(presentationRelations.contains("/presProps\" Target=\"presProps.xml\""))
+        XCTAssertTrue(try unzip(url, "ppt/presProps.xml").contains("<p:presentationPr"))
+        let contentTypes = try unzip(url, "\\[Content_Types\\].xml")
+        XCTAssertTrue(contentTypes.contains("PartName=\"/ppt/presProps.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentationProperties+xml\""))
         let exportedSlide = try unzip(url, "ppt/slides/slide1.xml")
         XCTAssertTrue(exportedSlide.contains("礼乐 &amp; 政治 &lt;原文&gt;"))
         XCTAssertTrue(exportedSlide.contains("<p:pic>"))
@@ -50,6 +55,11 @@ final class DeckTests: XCTestCase {
         let notes = try unzip(url, "ppt/notesSlides/notesSlide1.xml")
         XCTAssertTrue(notes.contains("第二段讲稿"))
         XCTAssertTrue(notes.contains("<p:ph type=\"body\""))
+        let slideMasterRelations = try unzip(url, "ppt/slideMasters/_rels/slideMaster1.xml.rels")
+        let notesMasterRelations = try unzip(url, "ppt/notesMasters/_rels/notesMaster1.xml.rels")
+        XCTAssertTrue(slideMasterRelations.contains("../theme/theme1.xml"))
+        XCTAssertTrue(notesMasterRelations.contains("../theme/theme2.xml"))
+        XCTAssertTrue(try unzip(url, "ppt/theme/theme2.xml").contains("<a:theme"))
         let relations = try unzip(url, "ppt/slides/_rels/slide1.xml.rels")
         XCTAssertTrue(relations.contains("../media/\(imageID.uuidString).png"))
 

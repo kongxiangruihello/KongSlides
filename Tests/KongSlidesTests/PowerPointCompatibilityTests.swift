@@ -2,6 +2,29 @@ import XCTest
 @testable import KongSlides
 
 final class PowerPointCompatibilityTests: XCTestCase {
+    func testSelectedPagesWithoutNotesExportOnlyReferencedPackageParts() throws {
+        let first = Slide(objects: [SlideObject(text: "第一页")])
+        let omitted = Slide(speakerNotes: "只保留在原课件中的讲稿")
+        let last = Slide(objects: [SlideObject(text: "第三页")])
+        let source = Deck(slides: [first, omitted, last])
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("pptx")
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        try PowerPoint.write(source.selectingPages([first.id, last.id]), to: destination)
+
+        let archive = try XCTUnwrap(PowerPointZipIndex(url: destination))
+        let presentation = try XCTUnwrap(archive.part("ppt/presentation.xml", maximum: 65536, optional: false))
+        let manifest = try XCTUnwrap(archive.part("[Content_Types].xml", maximum: 65536, optional: false))
+        XCTAssertFalse(String(decoding: presentation, as: UTF8.self).contains("notesMasterId"))
+        XCTAssertFalse(String(decoding: manifest, as: UTF8.self).contains("notesMaster"))
+        XCTAssertNil(try archive.part("ppt/notesMasters/notesMaster1.xml", maximum: 65536, optional: true))
+        XCTAssertNil(try archive.part("ppt/slides/", maximum: 65536, optional: true))
+
+        let reopened = try PowerPoint.read(destination, prepareImage: { $0 }).deck
+        XCTAssertEqual(reopened.slides.map { $0.objects.first?.text }, ["第一页", "第三页"])
+    }
+
     func testStrictUTF16AndMovedPartsWithMissingSecondSlide() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

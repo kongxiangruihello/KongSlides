@@ -1,0 +1,114 @@
+name: Publish KongSlides v0.2.26
+on:
+  push:
+    branches: [release-v0.2.26]
+permissions:
+  contents: read
+concurrency:
+  group: kongslides-publish-v0.2.26
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift tests and generate an editable PPTX fixture
+        env:
+          KONGSLIDES_WINDOWS_FIXTURE: ${{ github.workspace }}/Windows-classroom.pptx
+        run: swift test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KongSlides-Windows-classroom
+          path: Windows-classroom.pptx
+          if-no-files-found: error
+      - name: Build and verify the versioned macOS app
+        shell: bash
+        run: |
+          bash Scripts/build-app.sh
+          app=dist/KongSlides.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.2.26
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = 32
+          lipo "$app/Contents/MacOS/KongSlides" -verify_arch arm64
+          lipo "$app/Contents/Helpers/KongSlidesUpdater" -verify_arch arm64
+          ditto -c -k --keepParent "$app" dist/KongSlides-0.2.26-macOS-preview.zip
+          mkdir -p "$RUNNER_TEMP/verify-archive"
+          ditto -x -k dist/KongSlides-0.2.26-macOS-preview.zip "$RUNNER_TEMP/verify-archive"
+          codesign --verify --deep --strict "$RUNNER_TEMP/verify-archive/KongSlides.app"
+          cd dist
+          shasum -a 256 KongSlides-0.2.26-macOS-preview.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KongSlides-0.2.26-macOS-preview
+          path: |
+            dist/KongSlides-0.2.26-macOS-preview.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  windows_pptx:
+    name: Verify classroom PPTX package on Windows
+    needs: macos
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: KongSlides-Windows-classroom
+          path: fixture
+      - name: Check the exported file
+        shell: pwsh
+        run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
+
+  release:
+    needs: [macos, windows_pptx]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KongSlides-0.2.26-macOS-preview
+          path: publish
+      - name: Verify and publish the preview
+        working-directory: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.2.26
+          zip=KongSlides-0.2.26-macOS-preview.zip
+          sha256sum --check SHA256SUMS
+          unzip -tq "$zip"
+          cat > notes.md <<'EOF'
+          - 修复 PPTX 导出的母版兼容性问题，覆盖全稿和选中页导出。
+          - 无讲稿时省略备注母版。有讲稿时为备注母版写入独立主题。
+          - 已导出的旧文件可从新版 KongSlides 重新导出。
+
+          适用于 **Apple 芯片、macOS 15 或更新版本**。可从应用内「检查更新…」安装。
+          EOF
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title 'KongSlides 0.2.26 教学预览版' --draft --prerelease --notes-file notes.md
+          fi
+          target="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha 2>/dev/null || true)"
+          if [[ -z "$target" ]]; then
+            target="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
+          fi
+          [[ "$target" == "$GITHUB_SHA" ]]
+          for asset in "$zip" SHA256SUMS; do
+            remote_digest="$(gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | select(.name == \"$asset\") | .digest")"
+            if [[ -z "$remote_digest" ]]; then
+              [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+              gh release upload "$tag" "$asset"
+              remote_digest="$(gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | select(.name == \"$asset\") | .digest")"
+            fi
+            local_digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+            [[ "$remote_digest" == "$local_digest" ]]
+          done
+          gh release edit "$tag" --draft=false --prerelease --latest=false
+          [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh release view "$tag" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[] | .name]}'

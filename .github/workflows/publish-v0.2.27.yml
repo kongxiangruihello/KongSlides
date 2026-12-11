@@ -1,0 +1,104 @@
+name: Publish KongSlides v0.2.27
+on:
+  push:
+    branches: [release-v0.2.27]
+    paths: [.github/workflows/publish-v0.2.27.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency: kongslides-publish-v0.2.27
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TESTED_COMMIT: 3088ef17793ec1ce3151b60d728e94bafc27a3af
+  BUILD_RUN: "47458191902"
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify the source and tested app archive
+        shell: bash
+        run: |
+          gh run view "$BUILD_RUN" --json headSha,conclusion,jobs | jq -e --arg sha "$TESTED_COMMIT" '
+            .headSha == $sha and .conclusion == "success" and
+            any(.jobs[]; .name == "build" and .conclusion == "success") and
+            any(.jobs[]; .name == "Verify classroom PPTX package on Windows" and .conclusion == "success")'
+          git diff --exit-code "$TESTED_COMMIT" -- Sources Tests Assets Package.swift Scripts/build-app.sh
+          gh run download "$BUILD_RUN" --name KongSlides-macOS-preview --dir candidate
+          ditto -x -k candidate/KongSlides-macOS-preview.zip candidate
+          codesign --verify --deep --strict candidate/KongSlides.app
+      - name: Version, sign and verify the public archive
+        shell: bash
+        run: |
+          app=candidate/KongSlides.app
+          cp Scripts/Info.plist "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          lipo "$app/Contents/MacOS/KongSlides" -verify_arch arm64
+          lipo "$app/Contents/Helpers/KongSlidesUpdater" -verify_arch arm64
+          mkdir -p publish
+          ditto -c -k --keepParent "$app" publish/KongSlides-0.2.27-macOS-preview.zip
+          ditto -x -k publish/KongSlides-0.2.27-macOS-preview.zip "$RUNNER_TEMP/checked"
+          verified="$RUNNER_TEMP/checked/KongSlides.app"
+          codesign --verify --deep --strict "$verified"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$verified/Contents/Info.plist")" == 0.2.27 ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$verified/Contents/Info.plist")" == 33 ]]
+          cd publish
+          shasum -a 256 KongSlides-0.2.27-macOS-preview.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KongSlides-0.2.27-macOS-preview
+          path: publish/
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KongSlides-0.2.27-macOS-preview
+          path: publish
+      - name: Publish and verify the release
+        working-directory: publish
+        shell: bash
+        run: |
+          tag=v0.2.27
+          zip=KongSlides-0.2.27-macOS-preview.zip
+          repo="repos/$GH_REPO"
+          sha256sum --check SHA256SUMS
+          unzip -tq "$zip"
+          cat > notes.md <<'EOF'
+          - 修复导出的 PPTX 缺少演示文稿属性的问题，覆盖全稿导出和选中页导出。
+          - 已用 Mac 版 PowerPoint 验证此前报错的五页课件，补齐属性后打开时未再出现修复提示。
+          - 旧版导出的文件可从 KongSlides 重新导出。
+
+          适用于 **Apple 芯片、macOS 15 或更新版本**。可从应用内「检查更新…」安装。
+          EOF
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title 'KongSlides 0.2.27 教学预览版' --draft --prerelease --notes-file notes.md
+          fi
+          release="$(gh api "$repo/releases?per_page=20" --jq ".[] | select(.tag_name == \"$tag\")")"
+          jq -e --arg sha "$GITHUB_SHA" '.target_commitish == $sha and .prerelease == true' <<< "$release"
+          release_id="$(jq -er .id <<< "$release")"
+          if ref="$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
+            [[ "$ref" == "$GITHUB_SHA" ]]
+          fi
+          for asset in "$zip" SHA256SUMS; do
+            remote="$(gh api "$repo/releases/$release_id" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            if [[ -z "$remote" ]]; then
+              [[ "$(jq -r .draft <<< "$release")" == true ]]
+              gh api --method POST -H 'Content-Type: application/octet-stream' \
+                "https://uploads.github.com/$repo/releases/$release_id/assets?name=$asset" --input "$asset" --jq .name
+              remote="$(gh api "$repo/releases/$release_id" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            fi
+            [[ "$remote" == "sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
+          done
+          gh api --method PATCH "$repo/releases/$release_id" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+            -F draft=false -F prerelease=true -f make_latest=false --jq '{html_url,draft,prerelease,assets:[.assets[].name]}'
+          [[ "$(gh api "$repo/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
