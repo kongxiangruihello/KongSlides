@@ -24,6 +24,7 @@ struct SlideTextLayout: Codable, Equatable {
             (0...1000).contains($0.before) && (0...1000).contains($0.after) &&
                 (0...10_000).contains($0.left) && (-10_000...10_000).contains($0.firstLine) &&
                 ($0.lineMultiple.map { (0.1...10).contains($0) } ?? true) &&
+                ($0.tabInterval.map { (1...1000).contains($0) } ?? true) &&
                 ($0.lineHeight.map { (1...1000).contains($0) } ?? true)
         }
     }
@@ -53,6 +54,8 @@ struct SlideParagraph: Codable, Equatable {
     var after = 0.0
     var left = 0.0
     var firstLine = 0.0
+    var breakWords: Bool?
+    var tabInterval: Double?
     var bullet: Bullet?
 
     func hasList(numbered: Bool) -> Bool {
@@ -161,7 +164,8 @@ struct SlideImportReport: Codable, Equatable {
 
 struct SlideMovie: Codable, Equatable {
     enum Format: String, Codable { case mp4, mov, m4v }
-    static let maxBytes = 64 * 1024 * 1024
+    static let maxBytes = 1024 * 1024 * 1024
+    static func accepts(_ count: Int) -> Bool { (1...maxBytes).contains(count) }
     let format: Format
     let bytes: Data
 }
@@ -368,7 +372,7 @@ struct Deck: Codable, Equatable {
             }
             for object in slide.objects + (slide.originalPDFPage?.objects ?? []) {
                 if let movie = object.movie {
-                    guard object.kind == .image, !movie.bytes.isEmpty, movie.bytes.count <= SlideMovie.maxBytes else {
+                    guard object.kind == .image, SlideMovie.accepts(movie.bytes.count) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                 }

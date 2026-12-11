@@ -258,12 +258,12 @@ extension PowerPoint {
                            link.type == "video",
                            let format = SlideMovie.Format(rawValue: (link.path as NSString).pathExtension.lowercased()),
                            let bytes = try archive.recover({
-                               try archive.part(link.path, maximum: SlideMovie.maxBytes)
+                               try archive.movie(link.path)
                            }, fallback: nil, report: { _ in }), !bytes.isEmpty {
                             object.movie = SlideMovie(format: format, bytes: bytes)
                             object.objectName = "视频 · " + label
                         } else {
-                            note(.image, "「\(label)」的视频为外链、格式不支持或超过 64 MB，仅保留封面。")
+                            note(.image, "「\(label)」的视频为外链、格式不支持或超出导入限制（单个 1 GB，视频合计 4 GB），仅保留封面。")
                         }
                     }
                     let angle = (transform?.number("rot") ?? 0) / 60_000
@@ -401,6 +401,16 @@ private final class PresentationArchive {
     private var inheritedParts: [String: XMLElement] = [:]
     private var inheritedRelationships: [String: PartRelationships] = [:]
     private var remaining = 192 * 1024 * 1024
+    private var videoRemaining = 4 * SlideMovie.maxBytes
+    private var movies: [String: Data] = [:]
+
+    func movie(_ path: String) throws -> Data? {
+        if let cached = movies[path] { return cached }
+        let data = try part(path, maximum: SlideMovie.maxBytes, video: true)
+        movies[path] = data
+        return data
+    }
+
     private let zip: PowerPointZipIndex?
 
     init(url: URL, useIndexedArchive: Bool) throws {
@@ -525,7 +535,11 @@ private final class PresentationArchive {
         catch { throw PowerPointReadError.invalidPart(path) }
     }
 
-    func part(_ path: String, maximum: Int, optional: Bool = false) throws -> Data? {
+    func part(_ path: String, maximum: Int, optional: Bool = false, video: Bool = false) throws -> Data? {
+        let budget = min(maximum, video ? videoRemaining : remaining)
+        func consume(_ bytes: Int) {
+            if video { videoRemaining -= bytes } else { remaining -= bytes }
+        }
         try Task.checkCancellation()
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "*?[]\\:#"))
         let segments = path.split(separator: "/", omittingEmptySubsequences: false)
@@ -535,8 +549,8 @@ private final class PresentationArchive {
             throw PowerPointReadError.invalidPart(path)
         }
         if let zip, zip.supports(path) {
-            let data = try zip.part(path, maximum: min(maximum, remaining), optional: optional)
-            remaining -= data?.count ?? 0
+            let data = try zip.part(path, maximum: budget, optional: optional)
+            consume(data?.count ?? 0)
             return data
         }
         let process = Process()
@@ -555,7 +569,7 @@ private final class PresentationArchive {
         var data = Data()
         while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
             try Task.checkCancellation()
-            guard data.count + chunk.count <= min(maximum, remaining) else {
+            guard data.count + chunk.count <= budget else {
                 throw PowerPointReadError.limit(path)
             }
             data.append(chunk)
@@ -567,7 +581,7 @@ private final class PresentationArchive {
         }
         if [81, 82].contains(process.terminationStatus) { throw PowerPointReadError.protected }
         guard process.terminationStatus == 0 else { throw PowerPointReadError.invalidPart(path) }
-        remaining -= data.count
+        consume(data.count)
         return data
     }
 }

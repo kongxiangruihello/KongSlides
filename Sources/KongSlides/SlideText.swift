@@ -120,6 +120,11 @@ enum SlideText {
                 paragraph.minimumLineHeight = height
                 paragraph.maximumLineHeight = height
             }
+            if format.breakWords == true { paragraph.lineBreakMode = .byCharWrapping }
+            if let interval = format.tabInterval {
+                paragraph.tabStops = []
+                paragraph.defaultTabInterval = interval
+            }
             paragraph.paragraphSpacingBefore = format.before
             paragraph.paragraphSpacing = format.after
             paragraph.headIndent = format.left
@@ -195,6 +200,11 @@ enum SlideText {
             if let height = format.lineHeight {
                 paragraph.minimumLineHeight = height * scale
                 paragraph.maximumLineHeight = height * scale
+            }
+            if format.breakWords == true { paragraph.lineBreakMode = .byCharWrapping }
+            if let interval = format.tabInterval {
+                paragraph.tabStops = []
+                paragraph.defaultTabInterval = interval * scale
             }
             paragraph.paragraphSpacingBefore = format.before * scale
             paragraph.paragraphSpacing = format.after * scale

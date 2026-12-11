@@ -1884,7 +1884,7 @@ struct EditorView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ["mp4", "mov", "m4v"].compactMap { UTType(filenameExtension: $0) }
         panel.prompt = "插入视频"
-        panel.message = "视频随课件保存。支持 MP4、MOV、M4V，单个文件最大 64 MB。"
+        panel.message = "视频随课件保存。支持 MP4、MOV、M4V，单个文件最大 1 GB。"
         guard panel.runModal() == .OK, let url = panel.url,
               let format = SlideMovie.Format(rawValue: url.pathExtension.lowercased()) else { return }
         let target = slide.id
@@ -1893,8 +1893,8 @@ struct EditorView: View {
             defer { loadingMovie = false }
             do {
                 guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size <= SlideMovie.maxBytes else {
-                    linkedError = "单个视频不能超过 64 MB，请先压缩或剪辑。"
+                      SlideMovie.accepts(size) else {
+                    linkedError = "单个视频不能超过 1 GB，请先压缩或剪辑。"
                     return
                 }
                 let asset = AVURLAsset(url: url)
@@ -1904,7 +1904,7 @@ struct EditorView: View {
                 generator.maximumSize = CGSize(width: 1600, height: 1600)
                 let (poster, _) = try await generator.image(at: .zero)
                 let bytes = try await Task.detached { try Data(contentsOf: url) }.value
-                guard !bytes.isEmpty, bytes.count <= SlideMovie.maxBytes,
+                guard SlideMovie.accepts(bytes.count),
                       let png = PhotoStorage.png(poster) else { throw CocoaError(.fileReadCorruptFile) }
                 guard slide.id == target, session.screen == .editor else {
                     linkedError = "当前页面已改变，请在目标页重新插入视频。"

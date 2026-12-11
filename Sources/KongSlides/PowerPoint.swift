@@ -41,7 +41,7 @@ enum PowerPoint {
         let zip = Process()
         zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         zip.currentDirectoryURL = package
-        zip.arguments = ["-q", "-X", "-D", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
+        zip.arguments = ["-q", "-X", "-D", "-n", ".mp4:.mov:.m4v", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
         zip.standardOutput = FileHandle.nullDevice
         zip.standardError = FileHandle.nullDevice
         try zip.run()
@@ -408,7 +408,10 @@ enum PowerPoint {
         case nil:
             children += "<a:buNone/>"
         }
-        return "<a:pPr marL=\"\(emu(format.left))\" indent=\"\(emu(format.firstLine))\" algn=\"\(alignment)\">\(children)</a:pPr>"
+        var extra = ""
+        if let wrap = format.breakWords { extra += " latinLnBrk=\"\(wrap ? 1 : 0)\"" }
+        if let interval = format.tabInterval { extra += " defTabSz=\"\(emu(interval))\"" }
+        return "<a:pPr\(extra) marL=\"\(emu(format.left))\" indent=\"\(emu(format.firstLine))\" algn=\"\(alignment)\">\(children)</a:pPr>"
     }
 
     private static func attribute(_ text: String) -> String {

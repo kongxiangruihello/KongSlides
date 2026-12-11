@@ -54,8 +54,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_029:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.29')
+  publish_030:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.30')
     needs: windows_pptx
     permissions:
       contents: write
@@ -70,11 +70,11 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          mv KongSlides-macOS-preview.zip KongSlides-0.2.29-macOS-preview.zip
-          if gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'Release already published by the macOS 15 job'
+          mv KongSlides-macOS-preview.zip KongSlides-0.2.30-macOS-preview.zip
+          if gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already published'
           else
-            gh release create v0.2.29 KongSlides-0.2.29-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.29' --notes '修复含视频的幻灯片进入放映时可能闪退的问题。放映窗口改用 macOS 原生播放器，保留封面、播放控制及 V 键快捷操作。'
+            gh release create v0.2.30 KongSlides-0.2.30-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.30' --notes '单个视频支持至 1 GB（1024 MB）。选中文本框或将光标放入段落，点击格式栏“段落”，可设置对齐、首行或悬挂缩进、段前段后间距、行距、换行与制表位。'
           fi
-          gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.29-macOS-preview.zip" and .size > 0 and .state == "uploaded")'
+          gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.30-macOS-preview.zip" and .size > 0 and .state == "uploaded")'

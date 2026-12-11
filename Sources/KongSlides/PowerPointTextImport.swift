@@ -221,6 +221,12 @@ struct ImportedText {
                 }
                 return 0
             }
+            if let wrap = inheritance.lazy.compactMap({ $0.value("latinLnBrk") }).first {
+                format.breakWords = ["true", "1"].contains(wrap)
+            }
+            if let tab = inheritance.lazy.compactMap({ $0.number("defTabSz") }).first, tab > 0 {
+                format.tabInterval = min(1000, max(1, tab * unit))
+            }
             format.before = points("spcBef")
             format.after = points("spcAft")
             format.left = min(Double(frame.width), max(0, (inheritance.lazy.compactMap { $0.number("marL") }.first ?? 0) * unit))

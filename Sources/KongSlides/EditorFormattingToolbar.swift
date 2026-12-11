@@ -32,6 +32,7 @@ struct EditorFormattingToolbar: View {
     @AppStorage("formatToolbarOverflow") private var storedOverflow = ""
     @State private var fontFamilies: [String] = []
     @State private var customSize = false
+    @State private var paragraphTarget: ParagraphTarget?
     @State private var sizeInput = ""
 
     private let sizes: [Double] = [8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 60, 72, 96]
@@ -73,6 +74,16 @@ struct EditorFormattingToolbar: View {
                 }
             }
         }
+        .sheet(item: $paragraphTarget) { target in
+            ParagraphPanel(target: target) { draft in
+                update { item in
+                    guard item.id == target.id else { return }
+                    item.formatParagraphs(in: target.ranges) { _, paragraph in
+                        draft.apply(to: &paragraph)
+                    }
+                }
+            }
+        }
         .alert("输入字号", isPresented: $customSize) {
             TextField("8–200", text: $sizeInput)
             Button("取消", role: .cancel) {}
@@ -95,6 +106,17 @@ struct EditorFormattingToolbar: View {
                 if item != visible.first { Spacer(minLength: 4) }
                 group(item).fixedSize()
             }
+            Spacer(minLength: 5)
+            Button {
+                guard let object, let first = paragraphs.first else { return }
+                paragraphTarget = ParagraphTarget(id: object.id, ranges: ranges, first: first, count: paragraphs.count)
+            } label: {
+                Label("段落", systemImage: "paragraph").labelStyle(.titleAndIcon)
+            }
+            .fixedSize()
+            .disabled(object == nil)
+            .help("编辑段落的对齐、缩进、间距与换行")
+            .accessibilityIdentifier("edit-paragraph")
             if paintReady || object != nil { Spacer(minLength: 6) }
             if paintReady {
                 Label("选择目标后应用", systemImage: "paintbrush.fill")
