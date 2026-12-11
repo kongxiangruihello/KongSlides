@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Run tests
@@ -71,6 +71,10 @@ jobs:
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
           mv KongSlides-macOS-preview.zip KongSlides-0.2.29-macOS-preview.zip
-          gh release create v0.2.29 KongSlides-0.2.29-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.29' --notes '修复含视频的幻灯片进入放映时可能闪退的问题。放映窗口改用 macOS 原生播放器，保留封面、播放控制及 V 键快捷操作。'
+          if gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already published by the macOS 15 job'
+          else
+            gh release create v0.2.29 KongSlides-0.2.29-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.29' --notes '修复含视频的幻灯片进入放映时可能闪退的问题。放映窗口改用 macOS 原生播放器，保留封面、播放控制及 V 键快捷操作。'
+          fi
           gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
           gh release view v0.2.29 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.29-macOS-preview.zip" and .size > 0 and .state == "uploaded")'
