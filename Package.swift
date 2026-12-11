@@ -8,7 +8,8 @@ let package = Package(
     targets: [
         .target(name: "KongSlidesUpdateSupport"),
         .systemLibrary(name: "CZlib"),
-        .executableTarget(name: "KongSlides", dependencies: ["KongSlidesUpdateSupport", "CZlib"]),
+        .executableTarget(name: "KongSlides", dependencies: ["KongSlidesUpdateSupport", "CZlib"],
+                          linkerSettings: [.linkedFramework("AVKit")]),
         .executableTarget(name: "KongSlidesUpdater", dependencies: ["KongSlidesUpdateSupport"]),
         .testTarget(name: "KongSlidesTests", dependencies: ["KongSlides", "KongSlidesUpdateSupport"])
     ]

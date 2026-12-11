@@ -1,4 +1,5 @@
-import AVKit
+import AVFoundation
+import class AVKit.AVPlayerView
 import AppKit
 import SwiftUI
 
@@ -75,7 +76,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published var drawingEnabled = false
     @Published var ink: [[CGPoint]] = []
 
-    private var projection: NSWindow?
+    private(set) var projection: NSWindow?
     private var console: NSWindow?
     private var keyboardMonitor: Any?
     private var preferredProjection: UInt32?
@@ -354,6 +355,29 @@ private final class ProjectionWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
+// Keep SwiftUI.VideoPlayer out of the projection view's type graph. On some
+// systems its AVKit overlay aborts during metadata initialization, even
+// while SwiftUI is only displaying the poster.
+private struct ProjectionPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView(frame: .zero)
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player = nil
+    }
+}
+
 private struct MovieOverlay: View {
     @ObservedObject var session: PresentationController
 
@@ -363,7 +387,7 @@ private struct MovieOverlay: View {
             ForEach(session.movies) { object in
                 Group {
                     if session.playingID == object.id, let player = session.player {
-                        VideoPlayer(player: player)
+                        ProjectionPlayerView(player: player)
                     } else {
                         Button { session.playMovie(object) } label: {
                             Image(systemName: "play.circle.fill").font(.largeTitle)
