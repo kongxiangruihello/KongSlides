@@ -159,6 +159,13 @@ struct SlideImportReport: Codable, Equatable {
     var repair: Repair? = nil
 }
 
+struct SlideMovie: Codable, Equatable {
+    enum Format: String, Codable { case mp4, mov, m4v }
+    static let maxBytes = 64 * 1024 * 1024
+    let format: Format
+    let bytes: Data
+}
+
 struct SlideObject: Codable, Identifiable, Equatable {
     enum Kind: String, Codable { case text, image, rectangle, table, connector }
 
@@ -178,6 +185,7 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var bold = false
     var color = Palette.ink
     var imageID: UUID?
+    var movie: SlideMovie?
     var textLayout: SlideTextLayout?
     var textRuns: [SlideTextRun]?
     var characterStyle: SlideCharacterStyle?
@@ -232,7 +240,7 @@ struct SlideObject: Codable, Identifiable, Equatable {
         if let objectName, !objectName.isEmpty { return objectName }
         switch kind {
         case .text: return text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框"
-        case .image: return "图片"
+        case .image: return movie == nil ? "图片" : "视频"
         case .rectangle: return "矩形"
         case .table: return "表格"
         case .connector: return "连接线"
@@ -359,6 +367,11 @@ struct Deck: Codable, Equatable {
                 throw CocoaError(.fileReadCorruptFile)
             }
             for object in slide.objects + (slide.originalPDFPage?.objects ?? []) {
+                if let movie = object.movie {
+                    guard object.kind == .image, !movie.bytes.isEmpty, movie.bytes.count <= SlideMovie.maxBytes else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
                 guard abs(object.x) <= 10_000, abs(object.y) <= 10_000,
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,

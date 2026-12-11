@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import ImageIO
 import Observation
@@ -119,6 +120,7 @@ struct EditorView: View {
     @State private var preflightRows: [SlideReviewRow] = []
     @State private var preflightPageCount = 0
     @State private var checkingPreflight = false
+    @State private var loadingMovie = false
     @State private var importing = false
     @State private var importTask: Task<PowerPoint.ImportedDeck, Error>?
     @State private var importProgress = ImportProgress()
@@ -479,93 +481,48 @@ struct EditorView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 9) {
-            Button { session.showHome() } label: { Image(systemName: "house") }
-                .help("返回首页").accessibilityLabel("返回首页")
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.on.rectangle").foregroundStyle(Color.accentColor)
-                Text("KongSlides").font(.headline)
+        ViewThatFits(in: .horizontal) {
+            controlRow(overflowCount: 0)
+            controlRow(overflowCount: 1)
+            controlRow(overflowCount: 2)
+            controlRow(overflowCount: 3)
+            controlRow(overflowCount: 4)
+            controlRow(overflowCount: 5)
+            controlRow(overflowCount: 6)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private enum CommandItem: CaseIterable, Hashable {
+        case newPage, photo, movie, table, notes, inspector, importDeck, exportDeck, check, play
+    }
+
+    private func controlRow(overflowCount: Int) -> some View {
+        let hidden = Set([CommandItem.check, .exportDeck, .importDeck, .inspector, .notes, .table].prefix(overflowCount))
+        return HStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Button { session.showHome() } label: { Image(systemName: "house") }
+                    .help("返回首页").accessibilityLabel("返回首页")
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.on.rectangle").foregroundStyle(Color.accentColor)
+                    Text("KongSlides").font(.headline)
+                }
+                Divider().frame(height: 21)
+            }.fixedSize()
+            ForEach(CommandItem.allCases.filter { !hidden.contains($0) && $0 != .play && $0 != .check }, id: \.self) { item in
+                Spacer(minLength: 8)
+                command(item).fixedSize()
             }
-            Divider().frame(height: 21)
+            Spacer(minLength: 8)
             Menu {
-                Button("空白页") { addSlide(Slide()) }.keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("标题页") { addSlide(.titleSlide("新章节", subtitle: "输入副标题")) }
-                Button("原文与解读") { addSlide(.readingSlide()) }
-                Divider()
-                Button("从提纲生成课件…") { teachingSheet = .outline }
-                Button("从教学版式新建…") { teachingSheet = .templates }
-                Button("保存当前页为版式…", action: saveCurrentTemplate)
-            } label: { Label("新建页", systemImage: "plus.rectangle") }
-            .fixedSize()
-            Button(action: addImage) { Label("图片", systemImage: "photo") }
-            Button {
-                let table = SlideTable(columns: [1, 1, 1], rows: [1, 1, 1], cells: (0..<9).map {
-                    SlideTable.Cell(row: $0 / 3, column: $0 % 3, bold: $0 < 3, fill: $0 < 3 ? "EDF2FC" : nil)
-                })
-                let object = SlideObject(kind: .table, x: 110, y: 135, width: 540, height: 168, table: table)
-                addObject(object)
-                editTable = object
-            } label: { Label("表格", systemImage: "tablecells") }
-            Spacer(minLength: 3)
-            Button {
-                if workspaceLayout != .full { workspaceLayout = .full; showNotes = true }
-                else { showNotes.toggle() }
-            } label: { Label("讲稿", systemImage: showNotes ? "note.text.badge.minus" : "note.text") }
-            .tint(notesPanelVisible ? .accentColor : .secondary)
-            .buttonStyle(.bordered)
-            .background(notesPanelVisible ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 6))
-            .accessibilityAddTraits(notesPanelVisible ? .isSelected : [])
-            .help(notesPanelVisible ? "隐藏逐字讲稿" : "显示逐字讲稿")
-            .accessibilityIdentifier("toggle-notes-panel")
-            Button {
-                if workspaceLayout != .full { workspaceLayout = .full; showInspector = true }
-                else { showInspector.toggle() }
-            } label: { Label("属性", systemImage: "sidebar.right") }
-                .tint(inspectorPanelVisible ? .accentColor : .secondary)
-                .buttonStyle(.bordered)
-                .background(inspectorPanelVisible ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 6))
-                .accessibilityAddTraits(inspectorPanelVisible ? .isSelected : [])
-                .fixedSize()
-                .help(inspectorPanelVisible ? "隐藏右侧版面属性" : "显示右侧版面属性")
-                .accessibilityLabel(inspectorPanelVisible ? "隐藏右侧版面属性" : "显示右侧版面属性")
-                .accessibilityIdentifier("toggle-inspector-panel")
-            Menu {
-                Button("打开课件（切换当前课件）…") { session.chooseFile() }
-                Button("在当前页后插入 PPTX 页面…") { importPowerPoint(.afterCurrent) }
-                Button("把 PPTX 对象贴到当前页…") { importPowerPoint(.mergeIntoCurrent) }
-                Button("追加 PPTX 页面到末尾…") { importPowerPoint(.append) }
-            } label: { Label("导入", systemImage: "square.and.arrow.down") }
-            .fixedSize()
-            .disabled(importing || session.opening || session.saving)
-            .accessibilityIdentifier("import-menu")
-            Menu {
-                Button("可编辑 PPTX…") {
-                    if let window = NSApp.keyWindow {
-                        Task { await session.requestSave(asCopy: true, in: window, format: .powerPoint) }
+                if !hidden.isEmpty {
+                    Section("常用工具") {
+                        ForEach(CommandItem.allCases.filter { hidden.contains($0) }, id: \.self) { item in
+                            command(item)
+                        }
                     }
                 }
-                Button("投影 PDF…", action: exportProjectionPDF)
-                Divider()
-                Button("教师讲稿…") { exportTeachingPDF(.teacher) }
-                Menu("学生配布稿") {
-                    Button("每页 2 张…") { exportTeachingPDF(.studentTwo) }
-                    Button("每页 3 张…") { exportTeachingPDF(.studentThree) }
-                }
-                Divider()
-                Menu("导出所选 \(selectedPages.count) 页") {
-                    Button("另存 PPTX…") { exportSelected(selectedPages, format: .powerPoint) }
-                    Button("导出 PDF…") { exportSelected(selectedPages, format: .projection) }
-                }.disabled(selectedPages.isEmpty)
-                Menu("授课资料包") {
-                    Button("整份课件…") { exportClassroomPackage() }
-                    Button("本章…", action: exportChapterPackage).disabled(slide.section.isEmpty)
-                }
-                Button("教室兼容 PPTX 副本…") { classroomSheet = .compatibility }
-            } label: { Label("导出", systemImage: "square.and.arrow.up") }
-            .fixedSize()
-            .disabled(importing || session.opening || session.saving || exportBusy)
-            .accessibilityIdentifier("export-menu")
-            Menu {
                 if let file = session.currentDocumentURL {
                     Button(session.isFavorite(file) ? "移除课件收藏" : "收藏此课件") {
                         session.toggleFavorite(file)
@@ -600,14 +557,115 @@ struct EditorView: View {
                 }
             } label: { Label("更多", systemImage: "ellipsis.circle") }
             .fixedSize()
+            if !hidden.contains(.check) {
+                Spacer(minLength: 8)
+                command(.check).fixedSize()
+            }
+            Spacer(minLength: 8)
+            command(.play).fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func command(_ item: CommandItem) -> some View {
+        switch item {
+        case .newPage:
+            Menu {
+                Button("空白页") { addSlide(Slide()) }.keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("标题页") { addSlide(.titleSlide("新章节", subtitle: "输入副标题")) }
+                Button("原文与解读") { addSlide(.readingSlide()) }
+                Divider()
+                Button("从提纲生成课件…") { teachingSheet = .outline }
+                Button("从教学版式新建…") { teachingSheet = .templates }
+                Button("保存当前页为版式…", action: saveCurrentTemplate)
+            } label: { Label("新建页", systemImage: "plus.rectangle") }
+            .fixedSize()
+        case .photo:
+            Button(action: addImage) { Label("图片", systemImage: "photo") }
+        case .movie:
+            Button(action: addVideo) { Label("视频", systemImage: "video") }
+                .help("插入视频…")
+                .accessibilityIdentifier("insert-video")
+                .disabled(loadingMovie || importing || session.opening || session.saving)
+        case .table:
+            Button {
+                let table = SlideTable(columns: [1, 1, 1], rows: [1, 1, 1], cells: (0..<9).map {
+                    SlideTable.Cell(row: $0 / 3, column: $0 % 3, bold: $0 < 3, fill: $0 < 3 ? "EDF2FC" : nil)
+                })
+                let object = SlideObject(kind: .table, x: 110, y: 135, width: 540, height: 168, table: table)
+                addObject(object)
+                editTable = object
+            } label: { Label("表格", systemImage: "tablecells") }
+        case .notes:
+            Button {
+                if workspaceLayout != .full { workspaceLayout = .full; showNotes = true }
+                else { showNotes.toggle() }
+            } label: { Label("讲稿", systemImage: showNotes ? "note.text.badge.minus" : "note.text") }
+            .tint(notesPanelVisible ? .accentColor : .secondary)
+            .buttonStyle(.bordered)
+            .background(notesPanelVisible ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 6))
+            .accessibilityAddTraits(notesPanelVisible ? .isSelected : [])
+            .help(notesPanelVisible ? "隐藏逐字讲稿" : "显示逐字讲稿")
+            .accessibilityIdentifier("toggle-notes-panel")
+        case .inspector:
+            Button {
+                if workspaceLayout != .full { workspaceLayout = .full; showInspector = true }
+                else { showInspector.toggle() }
+            } label: { Label("属性", systemImage: "sidebar.right") }
+                .tint(inspectorPanelVisible ? .accentColor : .secondary)
+                .buttonStyle(.bordered)
+                .background(inspectorPanelVisible ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 6))
+                .accessibilityAddTraits(inspectorPanelVisible ? .isSelected : [])
+                .fixedSize()
+                .help(inspectorPanelVisible ? "隐藏右侧版面属性" : "显示右侧版面属性")
+                .accessibilityLabel(inspectorPanelVisible ? "隐藏右侧版面属性" : "显示右侧版面属性")
+                .accessibilityIdentifier("toggle-inspector-panel")
+        case .importDeck:
+            Menu {
+                Button("打开课件（切换当前课件）…") { session.chooseFile() }
+                Button("在当前页后插入 PPTX 页面…") { importPowerPoint(.afterCurrent) }
+                Button("把 PPTX 对象贴到当前页…") { importPowerPoint(.mergeIntoCurrent) }
+                Button("追加 PPTX 页面到末尾…") { importPowerPoint(.append) }
+            } label: { Label("导入", systemImage: "square.and.arrow.down") }
+            .fixedSize()
+            .disabled(importing || session.opening || session.saving)
+            .accessibilityIdentifier("import-menu")
+        case .exportDeck:
+            Menu {
+                Button("可编辑 PPTX…") {
+                    if let window = NSApp.keyWindow {
+                        Task { await session.requestSave(asCopy: true, in: window, format: .powerPoint) }
+                    }
+                }
+                Button("投影 PDF…", action: exportProjectionPDF)
+                Divider()
+                Button("教师讲稿…") { exportTeachingPDF(.teacher) }
+                Menu("学生配布稿") {
+                    Button("每页 2 张…") { exportTeachingPDF(.studentTwo) }
+                    Button("每页 3 张…") { exportTeachingPDF(.studentThree) }
+                }
+                Divider()
+                Menu("导出所选 \(selectedPages.count) 页") {
+                    Button("另存 PPTX…") { exportSelected(selectedPages, format: .powerPoint) }
+                    Button("导出 PDF…") { exportSelected(selectedPages, format: .projection) }
+                }.disabled(selectedPages.isEmpty)
+                Menu("授课资料包") {
+                    Button("整份课件…") { exportClassroomPackage() }
+                    Button("本章…", action: exportChapterPackage).disabled(slide.section.isEmpty)
+                }
+                Button("教室兼容 PPTX 副本…") { classroomSheet = .compatibility }
+            } label: { Label("导出", systemImage: "square.and.arrow.up") }
+            .fixedSize()
+            .disabled(importing || session.opening || session.saving || exportBusy)
+            .accessibilityIdentifier("export-menu")
+        case .check:
             Button(action: runPreflight) { Label("放映前检查", systemImage: "checklist") }
                 .disabled(checkingPreflight)
+        case .play:
             Button { startClassroomShow() } label: { Label("放映", systemImage: "play.fill") }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: [.command, .option])
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     private var sidebar: some View {
@@ -1176,8 +1234,12 @@ struct EditorView: View {
                             }
                         }
                         if object.kind == .image {
-                            cropControls(object)
-                            pictureAppearanceControls(object)
+                            if object.movie != nil {
+                                Label("放映时点击封面或按 V 播放", systemImage: "video")
+                            } else {
+                                cropControls(object)
+                                pictureAppearanceControls(object)
+                            }
                             HStack {
                                 number("宽", object: object, key: \.width, range: 1...1920)
                                 number("高", object: object, key: \.height, range: 1...1080)
@@ -1810,6 +1872,42 @@ struct EditorView: View {
         return sectionRange(deck.slides[boundary].id)
     }
 
+    private func addVideo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["mp4", "mov", "m4v"].compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "插入视频"
+        panel.message = "视频随课件保存。支持 MP4、MOV、M4V，单个文件最大 64 MB。"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let format = SlideMovie.Format(rawValue: url.pathExtension.lowercased()) else { return }
+        let target = slide.id
+        loadingMovie = true
+        Task { @MainActor in
+            defer { loadingMovie = false }
+            do {
+                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      size <= SlideMovie.maxBytes else {
+                    linkedError = "单个视频不能超过 64 MB，请先压缩或剪辑。"
+                    return
+                }
+                let asset = AVURLAsset(url: url)
+                guard try await asset.load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 1600, height: 1600)
+                let (poster, _) = try await generator.image(at: .zero)
+                let bytes = try await Task.detached { try Data(contentsOf: url) }.value
+                guard !bytes.isEmpty, bytes.count <= SlideMovie.maxBytes,
+                      let png = PhotoStorage.png(poster) else { throw CocoaError(.fileReadCorruptFile) }
+                guard slide.id == target, session.screen == .editor else {
+                    linkedError = "当前页面已改变，请在目标页重新插入视频。"
+                    return
+                }
+                insertPicture(poster, png: png, movie: SlideMovie(format: format, bytes: bytes),
+                              name: "视频 · " + url.lastPathComponent)
+            } catch { linkedError = "视频无法插入，请检查文件或转换为 H.264 格式的 MP4。\n\(error.localizedDescription)" }
+        }
+    }
+
     private func addImage() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -1832,10 +1930,14 @@ struct EditorView: View {
         return true
     }
 
-    private func insertPicture(_ image: CGImage, png: Data) {
+    private func insertPicture(_ image: CGImage, png: Data, movie: SlideMovie? = nil, name: String? = nil) {
         focusCanvas()
         var updated = deck
         let id = updated.insertPicture(png, pixelSize: CGSize(width: image.width, height: image.height), onto: index)
+        if let movie, let position = updated.slides[index].objects.firstIndex(where: { $0.id == id }) {
+            updated.slides[index].objects[position].movie = movie
+            updated.slides[index].objects[position].objectName = name
+        }
         document.deck = updated
         objectID = id
         additionalObjects = []

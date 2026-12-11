@@ -56,43 +56,12 @@ struct EditorFormattingToolbar: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let compact = geometry.size.width < 1130
-            let visible = order.filter { !overflow.contains($0) || pinned.contains($0) }
-            let deferred = order.filter { !pinned.contains($0) && (compact || overflow.contains($0)) }
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(visible.filter { pinned.contains($0) }) { item in group(item, compact: compact) }
-                }.fixedSize()
-                if !compact {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 4) {
-                            ForEach(visible.filter { !pinned.contains($0) }) { item in group(item) }
-                        }
-                    }.scrollIndicators(.hidden)
-                } else { Spacer(minLength: 0) }
-                if paintReady {
-                    Label("选择目标后应用", systemImage: "paintbrush.fill")
-                        .foregroundStyle(Color.accentColor)
-                        .help("选择目标文字后点击应用，或按 Esc 退出。")
-                        .lineLimit(1)
-                    Button("应用", action: paint).disabled(object == nil)
-                } else if let object {
-                    let scope = !textRanges.isEmpty ? "所选文字" : editingText ? "当前段落" : "整个文本框"
-                    Text(scope).font(.caption).foregroundStyle(.secondary)
-                        .help(editingText && textRanges.isEmpty ? "列表与对齐作用于当前段落；字体格式作用于整个文本框。" : object.label)
-                        .fixedSize().accessibilityIdentifier("formatting-scope")
-                }
-                if !deferred.isEmpty {
-                    Button("更多格式") { showOverflow.toggle() }
-                        .fixedSize()
-                        .popover(isPresented: $showOverflow) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(deferred) { item in HStack { group(item) } }
-                            }.padding(12)
-                        }
-                }
-            }.frame(maxHeight: .infinity)
+        ViewThatFits(in: .horizontal) {
+            formatRow(extra: 3)
+            formatRow(extra: 2)
+            formatRow(extra: 1)
+            formatRow(extra: 0)
+            formatRow(extra: 0, minimal: true)
         }
         .frame(height: 36)
         .padding(.horizontal, 14)
@@ -115,6 +84,41 @@ struct EditorFormattingToolbar: View {
         } message: { Text("可输入 8 到 200 磅，支持小数。") }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("常用工具")
+    }
+
+    private func formatRow(extra: Int, minimal: Bool = false) -> some View {
+        let fixed = order.filter { pinned.contains($0) && (!minimal || [.insert, .font, .size].contains($0)) }
+        let visible = fixed + Array(order.filter { !pinned.contains($0) && !overflow.contains($0) }.prefix(extra))
+        let deferred = order.filter { !visible.contains($0) }
+        return HStack(spacing: 0) {
+            ForEach(visible) { item in
+                if item != visible.first { Spacer(minLength: 4) }
+                group(item).fixedSize()
+            }
+            if paintReady || object != nil { Spacer(minLength: 6) }
+            if paintReady {
+                Label("选择目标后应用", systemImage: "paintbrush.fill")
+                    .foregroundStyle(Color.accentColor)
+                    .help("选择目标文字后点击应用，或按 Esc 退出。")
+                    .lineLimit(1)
+                Button("应用", action: paint).disabled(object == nil)
+            } else if let object {
+                let scope = !textRanges.isEmpty ? "所选文字" : editingText ? "当前段落" : "整个文本框"
+                Text(scope).font(.caption).foregroundStyle(.secondary)
+                    .help(editingText && textRanges.isEmpty ? "列表与对齐作用于当前段落；字体格式作用于整个文本框。" : object.label)
+                    .fixedSize().accessibilityIdentifier("formatting-scope")
+            }
+            if !deferred.isEmpty {
+                Spacer(minLength: 6)
+                Button("更多") { showOverflow.toggle() }
+                    .fixedSize()
+                    .popover(isPresented: $showOverflow) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(deferred) { item in HStack { group(item) } }
+                        }.padding(12)
+                    }
+            }
+        }
     }
 
     @State private var showOverflow = false

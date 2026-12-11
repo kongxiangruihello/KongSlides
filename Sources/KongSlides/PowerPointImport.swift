@@ -253,6 +253,19 @@ extension PowerPoint {
                     }
                     object.kind = .image
                     object.imageID = imageIDs[imagePath]
+                    if let video = element.child("nvPicPr")?.child("nvPr")?.child("videoFile") {
+                        if let ref = video.officeRelationship("link"), let link = layer.links[ref],
+                           link.type == "video",
+                           let format = SlideMovie.Format(rawValue: (link.path as NSString).pathExtension.lowercased()),
+                           let bytes = try archive.recover({
+                               try archive.part(link.path, maximum: SlideMovie.maxBytes)
+                           }, fallback: nil, report: { _ in }), !bytes.isEmpty {
+                            object.movie = SlideMovie(format: format, bytes: bytes)
+                            object.objectName = "视频 · " + label
+                        } else {
+                            note(.image, "「\(label)」的视频为外链、格式不支持或超过 64 MB，仅保留封面。")
+                        }
+                    }
                     let angle = (transform?.number("rot") ?? 0) / 60_000
                     let rawOpacity = blip?.child("alphaModFix")
                     var opacity = 1.0

@@ -1,3 +1,4 @@
+import AVKit
 import AppKit
 import SwiftUI
 
@@ -30,6 +31,43 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published private(set) var started = Date()
     @Published private(set) var dualScreen = false
     @Published var showSingleScreenControls = true
+    @Published private(set) var playingID: UUID?
+    @Published private(set) var player: AVPlayer?
+    private var movieURL: URL?
+    var movies: [SlideObject] {
+        deck.slides[index].objects.filter { $0.movie != nil && $0.teacherOnly != true }
+    }
+
+    func playMovie(_ object: SlideObject) {
+        guard !projectionBlanked, let movie = object.movie else { return }
+        if playingID == object.id, let player {
+            if player.rate != 0 { player.pause() }
+            else {
+                if let item = player.currentItem, item.currentTime() >= item.duration { player.seek(to: .zero) }
+                player.play()
+            }
+            return
+        }
+        stopMovie()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(movie.format.rawValue)
+        do {
+            try movie.bytes.write(to: url, options: .atomic)
+            movieURL = url
+            playingID = object.id
+            player = AVPlayer(url: url)
+            player?.play()
+        } catch { NSSound.beep() }
+    }
+
+    func stopMovie() {
+        player?.pause()
+        player = nil
+        playingID = nil
+        if let movieURL { try? FileManager.default.removeItem(at: movieURL) }
+        movieURL = nil
+    }
+
     @Published var blackScreen = false
     @Published var whiteScreen = false
     @Published var noteIndex = 0
@@ -59,8 +97,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func stepNote(_ change: Int) { noteIndex = min(max(0, notes.count - 1), max(0, noteIndex + change)) }
-    func toggleBlack() { blackScreen.toggle(); if blackScreen { whiteScreen = false } }
-    func toggleWhite() { whiteScreen.toggle(); if whiteScreen { blackScreen = false } }
+    func toggleBlack() { blackScreen.toggle(); if blackScreen { stopMovie(); whiteScreen = false } }
+    func toggleWhite() { whiteScreen.toggle(); if whiteScreen { stopMovie(); blackScreen = false } }
     var projectionBlanked: Bool { blackScreen || whiteScreen }
 
     @discardableResult
@@ -106,6 +144,10 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             case 124, 125, 121, 49: self.step(1)
             case 115: self.goToBoundary(last: false)
             case 119: self.goToBoundary(last: true)
+            case 9:
+                if let movie = self.movies.first(where: { $0.id == self.playingID }) ?? self.movies.first {
+                    self.playMovie(movie)
+                }
             case 15: self.returnToRegularSlide()
             case 11: self.toggleBlack()
             case 13: self.toggleWhite()
@@ -155,6 +197,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             regularReturnIndex = nil
         }
         if index != position {
+            stopMovie()
             recordRehearsalElapsed()
             ink.removeAll()
             noteIndex = 0
@@ -192,6 +235,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func stop() {
+        stopMovie()
         recordRehearsalElapsed()
         let completion = rehearsalCompletion
         let results = rehearsal
@@ -310,6 +354,32 @@ private final class ProjectionWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
+private struct MovieOverlay: View {
+    @ObservedObject var session: PresentationController
+
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = proxy.size.width / session.deck.pageCanvas.width
+            ForEach(session.movies) { object in
+                Group {
+                    if session.playingID == object.id, let player = session.player {
+                        VideoPlayer(player: player)
+                    } else {
+                        Button { session.playMovie(object) } label: {
+                            Image(systemName: "play.circle.fill").font(.largeTitle)
+                                .foregroundStyle(.white, .black.opacity(0.6))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("播放视频 " + object.label)
+                    }
+                }
+                .frame(width: object.width * scale, height: object.height * scale)
+                .position(x: object.frame.midX * scale, y: object.frame.midY * scale)
+            }
+        }.clipped()
+    }
+}
+
 private struct ProjectionView: View {
     @ObservedObject var session: PresentationController
 
@@ -318,6 +388,7 @@ private struct ProjectionView: View {
             session.whiteScreen ? Color.white : Color.black
             if !session.projectionBlanked {
                 SlideSurface(slide: session.deck.slides[session.index], images: session.deck.images, canvas: session.deck.pageCanvas)
+                    .overlay { MovieOverlay(session: session) }
                     .overlay { PresentationInk(session: session, interactive: !session.dualScreen) }
             }
         }
@@ -493,6 +564,12 @@ private struct ProjectionTools: View {
 
     var body: some View {
         Menu("放映工具") {
+            ForEach(session.movies) { item in
+                Button((session.playingID == item.id ? "暂停或继续 " : "播放 ") + item.label) {
+                    session.playMovie(item)
+                }.disabled(session.projectionBlanked)
+            }
+            if session.player != nil { Button("停止视频", action: session.stopMovie) }
             Button(session.blackScreen ? "恢复投影（B）" : "黑屏（B）", action: session.toggleBlack)
             Button(session.whiteScreen ? "恢复投影（W）" : "白屏（W）", action: session.toggleWhite)
             Button(session.drawingEnabled ? "停用临时画笔（P）" : "启用临时画笔（P）") {

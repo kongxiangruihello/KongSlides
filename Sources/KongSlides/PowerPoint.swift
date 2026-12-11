@@ -134,7 +134,14 @@ enum PowerPoint {
                 case .image:
                     if let imageID = object.imageID {
                         links.append(("image", "../media/\(imageID.uuidString).png"))
-                        members += picture(object, id: id, relationship: links.count)
+                        let poster = links.count
+                        if let movie = object.movie {
+                            let file = "video-\(number)-\(id).\(movie.format.rawValue)"
+                            all.append(Part("ppt/media/" + file, bytes: movie.bytes))
+                            links.append(("video", "../media/" + file))
+                            links.append(("media", "../media/" + file))
+                        }
+                        members += picture(object, id: id, relationship: poster)
                     }
                 }
             }
@@ -163,6 +170,9 @@ enum PowerPoint {
         <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
         <Default Extension="xml" ContentType="application/xml"/>
         <Default Extension="png" ContentType="image/png"/>
+        <Default Extension="mp4" ContentType="video/mp4"/>
+        <Default Extension="mov" ContentType="video/quicktime"/>
+        <Default Extension="m4v" ContentType="video/x-m4v"/>
         \(types)</Types>
         """))
         return all
@@ -170,7 +180,8 @@ enum PowerPoint {
 
     private static func relations(_ links: [(String, String)]) -> String {
         let entries = links.enumerated().map { i, link in
-            "<Relationship Id=\"rId\(i + 1)\" Type=\"\(r)/\(link.0)\" Target=\"\(link.1)\"/>"
+            let base = link.0 == "media" ? "http://schemas.microsoft.com/office/2007/relationships" : r
+            return "<Relationship Id=\"rId\(i + 1)\" Type=\"\(base)/\(link.0)\" Target=\"\(link.1)\"/>"
         }.joined()
         return "<Relationships xmlns=\"\(opc)/relationships\">\(entries)</Relationships>"
     }
@@ -296,10 +307,19 @@ enum PowerPoint {
         } else {
             crop = ""
         }
+        let properties = object.movie == nil
+            ? "<p:cNvPr id=\"\(id)\" name=\"Image \(id)\"/><p:cNvPicPr/><p:nvPr/>"
+            : """
+            <p:cNvPr id="\(id)" name="Video \(id)"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>
+            <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+            <p:nvPr><a:videoFile r:link="rId\(relationship + 1)"/><p:extLst>
+            <p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" r:embed="rId\(relationship + 2)"/></p:ext>
+            </p:extLst></p:nvPr>
+            """
         let opacity = object.pictureAppearance?.opacity ?? 1
         let effect = opacity < 1 ? "<a:alphaModFix amt=\"\(Int((opacity * 100_000).rounded()))\"/>" : ""
         return """
-        <p:pic><p:nvPicPr><p:cNvPr id="\(id)" name="Image \(id)"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+        <p:pic><p:nvPicPr>\(properties)</p:nvPicPr>
         <p:blipFill><a:blip r:embed="rId\(relationship)">\(effect)</a:blip>\(crop)<a:stretch><a:fillRect/></a:stretch></p:blipFill>
         <p:spPr>\(geometry(object))</p:spPr></p:pic>
         """
