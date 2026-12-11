@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import class AVKit.AVPlayerView
 import AppKit
 import SwiftUI
@@ -32,42 +33,28 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published private(set) var started = Date()
     @Published private(set) var dualScreen = false
     @Published var showSingleScreenControls = true
-    @Published private(set) var playingID: UUID?
-    @Published private(set) var player: AVPlayer?
-    private var movieURL: URL?
+    let playback = MoviePlayback()
+    private var playbackUpdates: AnyCancellable?
+    var playingID: UUID? { playback.id }
+    var player: AVPlayer? { playback.player }
+
+    override init() {
+        super.init()
+        playbackUpdates = playback.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
+
     var movies: [SlideObject] {
         deck.slides[index].objects.filter { $0.movie != nil && $0.teacherOnly != true }
     }
 
     func playMovie(_ object: SlideObject) {
-        guard !projectionBlanked, let movie = object.movie else { return }
-        if playingID == object.id, let player {
-            if player.rate != 0 { player.pause() }
-            else {
-                if let item = player.currentItem, item.currentTime() >= item.duration { player.seek(to: .zero) }
-                player.play()
-            }
-            return
-        }
-        stopMovie()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(movie.format.rawValue)
-        do {
-            try movie.bytes.write(to: url, options: .atomic)
-            movieURL = url
-            playingID = object.id
-            player = AVPlayer(url: url)
-            player?.play()
-        } catch { NSSound.beep() }
+        guard !projectionBlanked else { return }
+        playback.toggle(object)
     }
 
-    func stopMovie() {
-        player?.pause()
-        player = nil
-        playingID = nil
-        if let movieURL { try? FileManager.default.removeItem(at: movieURL) }
-        movieURL = nil
-    }
+    func stopMovie() { playback.stop() }
 
     @Published var blackScreen = false
     @Published var whiteScreen = false
@@ -358,12 +345,12 @@ private final class ProjectionWindow: NSWindow {
 // Keep SwiftUI.VideoPlayer out of the projection view's type graph. On some
 // systems its AVKit overlay aborts during metadata initialization, even
 // while SwiftUI is only displaying the poster.
-private struct ProjectionPlayerView: NSViewRepresentable {
+struct ProjectionPlayerView: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView(frame: .zero)
-        view.controlsStyle = .inline
+        view.controlsStyle = .none
         view.videoGravity = .resizeAspect
         view.player = player
         return view
@@ -385,20 +372,8 @@ private struct MovieOverlay: View {
         GeometryReader { proxy in
             let scale = proxy.size.width / session.deck.pageCanvas.width
             ForEach(session.movies) { object in
-                Group {
-                    if session.playingID == object.id, let player = session.player {
-                        ProjectionPlayerView(player: player)
-                    } else {
-                        Button { session.playMovie(object) } label: {
-                            Image(systemName: "play.circle.fill").font(.largeTitle)
-                                .foregroundStyle(.white, .black.opacity(0.6))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel("播放视频 " + object.label)
-                    }
-                }
-                .frame(width: object.width * scale, height: object.height * scale)
-                .position(x: object.frame.midX * scale, y: object.frame.midY * scale)
+                MovieSurface(playback: session.playback, object: object, scale: scale,
+                             canvas: proxy.size, editing: false)
             }
         }.clipped()
     }
@@ -417,7 +392,9 @@ private struct ProjectionView: View {
             }
         }
         .ignoresSafeArea()
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: session.movies.contains(where: {
+            $0.frame.maxY > session.deck.pageCanvas.height * 0.8
+        }) ? .top : .bottom) {
             if !session.dualScreen && session.showSingleScreenControls && !session.projectionBlanked {
                 HStack(spacing: 14) {
                     Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil)
@@ -429,7 +406,7 @@ private struct ProjectionView: View {
                     Button("结束放映", action: session.stop)
                 }
                 .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 12))
-                .padding(.bottom, 22)
+                .padding(.vertical, 22)
             }
         }
     }
@@ -506,6 +483,10 @@ private struct PresenterView: View {
                 Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil)
                 Spacer(minLength: 5)
                 BackupPageMenu(session: session)
+            }
+            if !session.projectionBlanked,
+               let movie = session.movies.first(where: { $0.id == session.playingID }) ?? session.movies.first {
+                MovieBar(playback: session.playback, object: movie).id(movie.id)
             }
             Text("下一页").font(.headline)
             if let next = session.sequentialIndex(1) {

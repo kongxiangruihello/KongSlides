@@ -4,6 +4,16 @@ import XCTest
 @testable import KongSlides
 
 final class MovieTests: XCTestCase {
+    func testMovieBarClockAndTargets() {
+        XCTAssertEqual(MoviePlayback.clock(.nan), "0:00.00")
+        XCTAssertEqual(MoviePlayback.clock(65.375), "1:05.37")
+        XCTAssertEqual(MoviePlayback.clock(3600), "60:00.00")
+        XCTAssertEqual(MoviePlayback.Target.offset(-5).seconds(current: 2, duration: 10), 0)
+        XCTAssertEqual(MoviePlayback.Target.offset(5).seconds(current: 8, duration: 10), 10)
+        XCTAssertEqual(MoviePlayback.Target.fraction(0.25).seconds(current: 0, duration: 80), 20)
+        XCTAssertEqual(MoviePlayback.Target.fraction(1.5).seconds(current: 0, duration: 80), 80)
+    }
+
     @MainActor
     func testProjectionWithMoviePosterPlaybackAndNavigation() async throws {
         _ = NSApplication.shared
@@ -39,6 +49,17 @@ final class MovieTests: XCTestCase {
         }
         XCTAssertTrue(nativePlayer(root)?.player === player)
         XCTAssertGreaterThan(player.currentTime().seconds, 0)
+        let native = try XCTUnwrap(nativePlayer(root))
+        XCTAssertTrue(native.controlsStyle == .none)
+        session.playback.toggle(item)
+        XCTAssertEqual(player.rate, 0)
+        session.playback.seek(item, to: .fraction(0.5))
+        for _ in 0..<60 {
+            if abs(player.currentTime().seconds - 1) < 0.1 { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(player.currentTime().seconds, 1, accuracy: 0.1)
+        XCTAssertEqual(player.rate, 0)
         session.step(1)
         XCTAssertEqual(session.index, 1)
         XCTAssertNil(session.player)

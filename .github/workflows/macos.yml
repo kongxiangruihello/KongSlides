@@ -54,8 +54,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_030:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.30')
+  publish_031:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.31')
     needs: windows_pptx
     permissions:
       contents: write
@@ -70,11 +70,11 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          mv KongSlides-macOS-preview.zip KongSlides-0.2.30-macOS-preview.zip
-          if gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          mv KongSlides-macOS-preview.zip KongSlides-0.2.31-macOS-preview.zip
+          if gh release view v0.2.31 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v0.2.30 KongSlides-0.2.30-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.30' --notes '单个视频支持至 1 GB（1024 MB）。选中文本框或将光标放入段落，点击格式栏“段落”，可设置对齐、首行或悬挂缩进、段前段后间距、行距、换行与制表位。'
+            gh release create v0.2.31 KongSlides-0.2.31-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.31' --notes '选中视频即可在编辑页预览。放映和双屏演讲者视图提供播放条，支持播放、暂停、拖动定位、前后跳转 5 秒、计时、静音及音量调整。'
           fi
-          gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v0.2.30 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.30-macOS-preview.zip" and .size > 0 and .state == "uploaded")'
+          gh release view v0.2.31 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v0.2.31 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.31-macOS-preview.zip" and .size > 0 and .state == "uploaded")'

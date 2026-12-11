@@ -133,6 +133,7 @@ struct EditorView: View {
     @State private var sidebarDrag = 0.0
     @State private var inspectorDrag = 0.0
     @State private var search = ""
+    @State private var previewPlayback = MoviePlayback()
     @State private var presenter = PresentationController()
 
     init(document: Binding<SlidesDocument>, session: EditorFileSession, documentIdentity: UUID) {
@@ -908,6 +909,15 @@ struct EditorView: View {
                     }
                     if let selection, editingID == nil, selectedObjects.count < 2, !slide.objects[selection].isLocked, !hiddenObjects.contains(slide.objects[selection].id) {
                         let object = slide.objects[selection]
+                        if object.movie != nil {
+                            MovieSurface(playback: previewPlayback, object: object, scale: scale,
+                                         canvas: CGSize(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale),
+                                         editing: true)
+                                .onDisappear {
+                                    if previewPlayback.id == object.id { previewPlayback.stop() }
+                                }
+                                .id(object.id).zIndex(1.5)
+                        }
                         SlideResizeHandles(frame: object.frame, scale: scale, proportional: object.kind == .image) { frame in
                             changeObjectFrame(object.id, to: frame)
                         }
@@ -1243,7 +1253,7 @@ struct EditorView: View {
                         }
                         if object.kind == .image {
                             if object.movie != nil {
-                                Label("放映时点击封面或按 V 播放", systemImage: "video")
+                                Label("选中视频可预览，放映时也可按 V 播放", systemImage: "video")
                             } else {
                                 cropControls(object)
                                 pictureAppearanceControls(object)
@@ -2038,6 +2048,7 @@ struct EditorView: View {
     }
 
     private func startRehearsal() {
+        previewPlayback.stop()
         if !presenter.start(deck: deck, at: 0, onRehearsalFinished: { chapters in
             guard session.identity == documentIdentity else { return }
             rehearsedChapters = chapters
@@ -2319,6 +2330,7 @@ struct EditorView: View {
         let sourceID = documentIdentity
         let resume = deck.classroomReview?.resumePage
         let start = resume.flatMap { page in deck.slides.firstIndex { $0.id == page } } ?? index
+        previewPlayback.stop()
         if !presenter.start(deck: deck, at: start, show: show, onReview: { review in
             guard session.identity == sourceID else { return }
             document.deck.classroomReview = review
