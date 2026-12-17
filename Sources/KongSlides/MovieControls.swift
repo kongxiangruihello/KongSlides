@@ -13,6 +13,8 @@ final class MoviePlayback: ObservableObject {
     func stop() {
         pending = nil
         player?.pause()
+        player?.cancelPendingPrerolls()
+        player?.replaceCurrentItem(with: nil)
         id = nil
         if player != nil { player = nil }
         if let file { try? FileManager.default.removeItem(at: file) }

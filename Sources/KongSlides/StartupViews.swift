@@ -23,8 +23,9 @@ struct KongSlidesStartup: View {
                 Text("课件编辑与课堂放映")
                     .font(.headline).foregroundStyle(.white.opacity(0.8))
                 if let total = session.progress.total, session.opening {
+                    if let data = session.progress.preview { HomeCover(data: data).frame(width: 280, height: 158) }
                     ProgressView(value: Double(session.progress.completed), total: Double(total)) {
-                        Text("正在转换 PPTX · \(session.progress.completed) / \(total) 页")
+                        Text("\(session.progress.stage) PPTX · \(session.progress.completed) / \(total) 页")
                     }.frame(width: 240).tint(.white)
                     Button("取消打开") { session.cancelOpening() }.tint(.white)
                 } else {
@@ -301,7 +302,8 @@ struct KongSlidesHome: View {
         HStack {
             if let total = session.progress.total, total > 0 {
                 ProgressView(value: Double(session.progress.completed), total: Double(total))
-                Text("\(session.progress.completed) / \(total) 页").monospacedDigit()
+                if let data = session.progress.preview { HomeCover(data: data).frame(width: 160, height: 90) }
+                Text("\(session.progress.stage) · \(session.progress.completed) / \(total) 页").monospacedDigit()
             } else {
                 ProgressView().controlSize(.small)
                 Text("正在打开课件…")

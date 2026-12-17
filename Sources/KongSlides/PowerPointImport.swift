@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -38,6 +39,7 @@ extension PowerPoint {
     static func read(_ url: URL, fontAvailable: ((String) -> Bool)? = nil,
                      progress: ((Int, Int) -> Void)? = nil,
                      useIndexedArchive: Bool = true,
+                     firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                      prepareImage: (Data) -> Data?) throws -> ImportedDeck {
         try Task.checkCancellation()
         let archive = try PresentationArchive(url: url, useIndexedArchive: useIndexedArchive)
@@ -58,6 +60,7 @@ extension PowerPoint {
         guard canvas.isValid else { throw PowerPointReadError.invalidPart(presentationPath) }
         let rootLinks = try archive.links(from: presentationPath)
         var draft = Deck(slides: [], importedTitle: url.deletingPathExtension().lastPathComponent, canvas: canvas)
+        var fingerprints: [SHA256.Digest: UUID] = [:]
         var imageIDs: [String: UUID] = [:]
         let source = url.lastPathComponent
 
@@ -246,15 +249,19 @@ extension PowerPoint {
                     if imageIDs[imagePath] == nil {
                         let imageData = try archive.recover({
                             try archive.part(imagePath, maximum: 48 * 1024 * 1024)
-                        }, fallback: nil) { note(.image, "图片 \(label) 无法读取：\($0.localizedDescription)") }
+                        }, fallback: nil) { note(.image, "第 \(index + 1) 页图片 \(label) 无法读取：\($0.localizedDescription)") }
                         guard let bytes = imageData,
                               let png = prepareImage(bytes) else {
                             note(.image, "「\(label)」的图片无法解码。")
                             continue
                         }
-                        let id = UUID()
+                        let hash = SHA256.hash(data: png)
+                        let id = fingerprints[hash] ?? UUID()
                         imageIDs[imagePath] = id
-                        draft.images[id] = png
+                        if fingerprints[hash] == nil {
+                            fingerprints[hash] = id
+                            draft.images[id] = png
+                        }
                     }
                     object.kind = .image
                     object.imageID = imageIDs[imagePath]
@@ -387,6 +394,7 @@ extension PowerPoint {
             }
             slide.importReport = SlideImportReport(sourceName: source, sourcePage: index + 1, diagnostics: diagnostics)
             draft.slides.append(slide)
+            if index == 0 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
         }
         guard readableSlides > 0 else { throw PowerPointReadError.invalidPart("未找到可读取的幻灯片") }
         return ImportedDeck(deck: try draft.validated())
@@ -411,7 +419,7 @@ private final class PresentationArchive {
 
     func movie(_ path: String) throws -> Data? {
         if let cached = movies[path] { return cached }
-        let data = try part(path, maximum: SlideMovie.maxBytes, video: true)
+        let data = try part(path, maximum: SlideMovie.maxBytes, video: true).map { try LargeMedia.fileBacked($0) }
         movies[path] = data
         return data
     }
@@ -542,6 +550,10 @@ private final class PresentationArchive {
 
     func part(_ path: String, maximum: Int, optional: Bool = false, video: Bool = false) throws -> Data? {
         let budget = min(maximum, video ? videoRemaining : remaining)
+        func limitError() -> PowerPointReadError {
+            let scope = budget < maximum ? (video ? "视频累计 4 GB" : "非视频累计 1.5 GB") : "单项 \(maximum / 1_048_576) MB"
+            return .limit("\(path)（\(scope)，本次可读 \(budget) 字节）")
+        }
         func consume(_ bytes: Int) {
             if video { videoRemaining -= bytes } else { remaining -= bytes }
         }
@@ -554,7 +566,9 @@ private final class PresentationArchive {
             throw PowerPointReadError.invalidPart(path)
         }
         if let zip, zip.supports(path) {
-            let data = try zip.part(path, maximum: budget, optional: optional)
+            let data: Data?
+            do { data = try zip.part(path, maximum: budget, optional: optional) }
+            catch PowerPointReadError.limit(_) { throw limitError() }
             consume(data?.count ?? 0)
             return data
         }
@@ -575,7 +589,7 @@ private final class PresentationArchive {
         while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
             try Task.checkCancellation()
             guard data.count + chunk.count <= budget else {
-                throw PowerPointReadError.limit(path)
+                throw limitError()
             }
             data.append(chunk)
         }

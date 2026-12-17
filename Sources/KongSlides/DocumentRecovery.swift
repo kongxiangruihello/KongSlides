@@ -21,11 +21,10 @@ enum RecoveryFiles {
     static func write(_ snapshot: RecoverySnapshot, id: UUID, in folder: URL = directory) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder().encode(snapshot.deck.validated())
         let package = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        try data.write(to: package.appendingPathComponent("Deck.kongslides"), options: .atomic)
+        try DeckStorage(folder: package.appendingPathComponent("Parts")).write(snapshot.deck)
         let metadata = RecoveryMetadata(name: snapshot.name, savedAt: snapshot.savedAt)
         try JSONEncoder().encode(metadata).write(to: package.appendingPathComponent("Metadata.json"), options: .atomic)
     }
@@ -44,6 +43,10 @@ enum RecoveryFiles {
     }
 
     static func read(_ entry: RecoveryEntry) throws -> Deck {
+        let parts = entry.url.appendingPathComponent("Parts")
+        if FileManager.default.fileExists(atPath: parts.appendingPathComponent("current").path) {
+            return try DeckStorage(folder: parts).load()
+        }
         let data = try Data(contentsOf: entry.url.appendingPathComponent("Deck.kongslides"))
         return try JSONDecoder().decode(Deck.self, from: data).validated()
     }
@@ -64,16 +67,26 @@ final class RecoverySession {
     static let shared = RecoverySession()
     private var current = Set<UUID>()
     private var offered = false
+    private var queued = [UUID: RecoverySnapshot]()
+    private var busy = Set<UUID>()
 
     func write(_ snapshot: RecoverySnapshot, id: UUID) {
         current.insert(id)
+        if !busy.insert(id).inserted { queued[id] = snapshot; return }
         RecoveryFiles.queue.async {
             do { try RecoveryFiles.write(snapshot, id: id) }
             catch { NSLog("KongSlides recovery copy failed: %@", error.localizedDescription) }
+            Task { @MainActor in
+                self.busy.remove(id)
+                if let latest = self.queued.removeValue(forKey: id), self.current.contains(id) {
+                    self.write(latest, id: id)
+                }
+            }
         }
     }
 
     func close(_ id: UUID) {
+        queued[id] = nil
         guard current.remove(id) != nil else { return }
         RecoveryFiles.queue.async { try? RecoveryFiles.remove(id) }
     }
@@ -82,6 +95,7 @@ final class RecoverySession {
         let ids = current
         RecoveryFiles.queue.sync { for id in ids { try? RecoveryFiles.remove(id) } }
         current.removeAll()
+        queued.removeAll()
     }
 
     func previousEntries() -> [RecoveryEntry] {

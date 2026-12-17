@@ -278,12 +278,26 @@ final class EditorFileSession {
                 guard stamp == NativeDocumentStamp(at: url) else { throw NativeDocumentChanged.externalModification }
                 return OpenedDeck(deck: opened.deck, stamp: stamp)
             }
+            let key = LastImport.key(url)
+            if let key, let cached = LastImport.load(key), LastImport.key(url) == key {
+                return OpenedDeck(deck: cached)
+            }
+            try Task.checkCancellation()
             var imagePreparation = 0.0
-            let imported = try PowerPoint.readForEditor(url, imageTime: { imagePreparation += $0 }) { completed, total in
+            let imported = try PowerPoint.readForEditor(url, firstPage: { slide, images, canvas in
+                let preview = ClassroomExport.image(slide, images: images, canvas: canvas, longEdge: 640)
+                Task { @MainActor in progress.preview = preview }
+            }, imageTime: { imagePreparation += $0 }) { completed, total in
+                guard completed == total || completed % max(1, total / 150) == 0 else { return }
                 Task { @MainActor in
                     progress.completed = max(progress.completed, completed)
                     progress.total = total
                 }
+            }
+            try Task.checkCancellation()
+            if let key {
+                guard LastImport.key(url) == key else { throw NativeDocumentChanged.externalModification }
+                LastImport.remember(imported.deck, key: key)
             }
             return OpenedDeck(deck: imported.deck, imagePreparation: imagePreparation)
         }
@@ -329,6 +343,7 @@ final class EditorFileSession {
         reader = nil
         operation = nil
         opening = false
+        progress = ImportProgress()
         if wasOpening && screen == .splash { showHome() }
     }
 
@@ -350,6 +365,8 @@ final class EditorFileSession {
 
     private func install(_ deck: Deck, at url: URL?, markEdited: Bool, stamp: NativeDocumentStamp? = nil,
                          source: URL? = nil, isClosing: Bool = false) {
+        storedPreviewTask?.cancel()
+        storedPreviewTask = nil
         undoManager.removeAllActions()
         document = SlidesDocument(deck: deck)
         exportReceipt = nil

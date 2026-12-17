@@ -47,10 +47,14 @@ enum PowerPoint {
         try zip.run()
         zip.waitUntilExit()
         guard zip.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
-        try Data(contentsOf: archive).write(to: destination, options: .atomic)
+        try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
     }
 
     private static func parts(for deck: Deck) -> [Part] {
+        func imageName(_ id: UUID) -> String {
+            let jpeg = deck.images[id]?.starts(with: [0xff, 0xd8, 0xff]) == true
+            return id.uuidString + (jpeg ? ".jpg" : ".png")
+        }
         let hasNotes = deck.slides.contains { !$0.speakerNotes.isEmpty }
         var presentationLinks = [("slideMaster", "slideMasters/slideMaster1.xml")]
         if hasNotes { presentationLinks.append(("notesMaster", "notesMasters/notesMaster1.xml")) }
@@ -142,7 +146,7 @@ enum PowerPoint {
                     if let table = object.table { members += tableXML(table, object: object, id: id) }
                 case .image:
                     if let imageID = object.imageID {
-                        links.append(("image", "../media/\(imageID.uuidString).png"))
+                        links.append(("image", "../media/\(imageName(imageID))"))
                         let poster = links.count
                         if let movie = object.movie {
                             let file = "video-\(number)-\(id).\(movie.format.rawValue)"
@@ -166,7 +170,7 @@ enum PowerPoint {
             all.append(Part("ppt/slides/_rels/slide\(number).xml.rels", relations(links)))
         }
         for (id, bytes) in deck.images {
-            all.append(Part("ppt/media/\(id.uuidString).png", bytes: bytes))
+            all.append(Part("ppt/media/\(imageName(id))", bytes: bytes))
         }
 
         let types = all.compactMap { part -> String? in
@@ -178,6 +182,7 @@ enum PowerPoint {
         <Types xmlns="\(opc)/content-types">
         <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
         <Default Extension="xml" ContentType="application/xml"/>
+        <Default Extension="jpg" ContentType="image/jpeg"/>
         <Default Extension="png" ContentType="image/png"/>
         <Default Extension="mp4" ContentType="video/mp4"/>
         <Default Extension="mov" ContentType="video/quicktime"/>

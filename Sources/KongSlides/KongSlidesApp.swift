@@ -183,7 +183,8 @@ struct EditorView: View {
                 HStack {
                     if let count = progress.total, count > 0 {
                         ProgressView(value: Double(progress.completed), total: Double(count))
-                        Text("\(progress.completed) / \(count) 页").monospacedDigit()
+                        if let data = progress.preview { HomeCover(data: data).frame(width: 102, height: 58) }
+                        Text("\(progress.stage) · \(progress.completed) / \(count) 页").monospacedDigit()
                     } else {
                         ProgressView().controlSize(.small)
                         Text("正在打开课件…")
@@ -1913,7 +1914,7 @@ struct EditorView: View {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 1600, height: 1600)
                 let (poster, _) = try await generator.image(at: .zero)
-                let bytes = try await Task.detached { try Data(contentsOf: url) }.value
+                let bytes = try await Task.detached { try LargeMedia.fileBacked(Data(contentsOf: url, options: .mappedIfSafe)) }.value
                 guard SlideMovie.accepts(bytes.count),
                       let png = PhotoStorage.png(poster) else { throw CocoaError(.fileReadCorruptFile) }
                 guard slide.id == target, session.screen == .editor else {
@@ -1981,6 +1982,7 @@ struct EditorView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             return try PowerPoint.readForEditor(url, progress: { completed, total in
+                guard completed == total || completed % max(1, total / 150) == 0 else { return }
                 Task { @MainActor in
                     status.completed = max(status.completed, completed)
                     status.total = total
@@ -2334,6 +2336,7 @@ struct EditorView: View {
         if !presenter.start(deck: deck, at: start, show: show, onReview: { review in
             guard session.identity == sourceID else { return }
             document.deck.classroomReview = review
+            session.rememberPage(review.lastPage, for: sourceID)
         }) {
             linkedError = show == nil ? "请先将至少一页设为正片。" : "所选放映方案里没有可放映的页面。"
         }
@@ -2855,16 +2858,29 @@ private enum TeachingSheet: String, Identifiable {
 final class ImportProgress {
     var completed = 0
     var total: Int?
+    var preview: Data?
+    var stage: String { completed == total ? "正在校验" : "正在导入" }
 }
 
 extension PowerPoint {
-    static func readForEditor(_ url: URL, imageTime: ((Double) -> Void)? = nil,
+    static func readForEditor(_ url: URL, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
+                              imageTime: ((Double) -> Void)? = nil,
                               progress: ((Int, Int) -> Void)? = nil) throws -> ImportedDeck {
-        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress) { data in
+        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, firstPage: firstPage) { data in
             let start = OpenTiming.now
             defer { imageTime?(OpenTiming.now - start) }
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = PhotoStorage.thumbnail(source) else { return nil }
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            if let type = CGImageSourceGetType(source) as String?,
+               [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
+               CGImageSourceGetStatus(source) == .statusComplete,
+               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+               let w = properties[kCGImagePropertyPixelWidth] as? Int,
+               let h = properties[kCGImagePropertyPixelHeight] as? Int,
+               (1...8192).contains(w), (1...8192).contains(h), w * h <= 32_000_000 {
+                return data
+            }
+            guard let image = PhotoStorage.thumbnail(source) else { return nil }
             return PhotoStorage.png(image)
         }
     }

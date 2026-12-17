@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import CoreText
 import SwiftUI
 import UniformTypeIdentifiers
@@ -149,8 +150,8 @@ enum SlideDrawing {
     }
 
     static func picture(_ data: Data) -> CGImage? {
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(pngDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     static func pdf(_ deck: Deck, includeBackups: Bool = true, to url: URL) throws {
