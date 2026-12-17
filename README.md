@@ -1,6 +1,6 @@
 # KongSlides
 
-KongSlides 0.2.31 是面向高校课堂的 macOS 课件编辑与放映原型。应用使用 SwiftUI 与 AppKit，文档和素材保存在本机。最低支持 macOS 15。
+KongSlides 0.2.32 是面向高校课堂的 macOS 课件编辑与放映原型。应用使用 SwiftUI 与 AppKit，文档和素材保存在本机。最低支持 macOS 15。
 
 选中视频即可在编辑页预览。放映和双屏演讲者视图提供播放条，支持播放、暂停、拖动定位、前后跳转 5 秒、计时、静音及音量调整。
 
