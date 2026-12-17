@@ -271,7 +271,9 @@ extension PowerPoint {
                            let format = SlideMovie.Format(rawValue: (link.path as NSString).pathExtension.lowercased()),
                            let bytes = try archive.recover({
                                try archive.movie(link.path)
-                           }, fallback: nil, report: { _ in }), !bytes.isEmpty {
+                           } , fallback: nil, report: { error in
+                               note(.image, "第 \(index + 1) 页视频 \(label)：\(error.localizedDescription)")
+                           }), !bytes.isEmpty {
                             object.movie = SlideMovie(format: format, bytes: bytes)
                             object.objectName = "视频 · " + label
                         } else {

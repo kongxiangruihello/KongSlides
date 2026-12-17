@@ -28,3 +28,70 @@ struct SlideSearchHit {
         return hit(slide.speakerNotes, field: "讲稿")
     }
 }
+
+// The editor owns one index. Keep the previous value so Swift's array equality
+// can take the shared-storage fast path between edits.
+final class SlideDirectory {
+    private var pages = [Slide]()
+    private var positions = [UUID: Int]()
+    private var fields = [UUID: String]()
+    private var query: String?
+    private var hits = [UUID: SlideSearchHit]()
+    private var selectedFilter: ClassroomSlideFilter?
+    private var results = [Slide]()
+
+    private func update(_ slides: [Slide]) {
+        guard pages != slides else { return }
+        var next = [UUID: Int]()
+        next.reserveCapacity(slides.count)
+        for (offset, page) in slides.enumerated() {
+            if let old = positions[page.id], pages[old] != page { fields[page.id] = nil }
+            next[page.id] = offset
+        }
+        for id in positions.keys where next[id] == nil { fields[id] = nil }
+        positions = next
+        pages = slides
+        query = nil
+        selectedFilter = nil
+        results = []
+        hits.removeAll(keepingCapacity: true)
+    }
+
+    func position(_ id: UUID?, in slides: [Slide]) -> Int? {
+        update(slides)
+        return id.flatMap { positions[$0] }
+    }
+
+    func matching(_ slides: [Slide], filter: ClassroomSlideFilter, search: String) -> [Slide] {
+        if filter == .all && search.isEmpty { return slides }
+        update(slides)
+        if query == search && selectedFilter == filter { return results }
+        if query != search {
+            hits.removeAll(keepingCapacity: true)
+            if !search.isEmpty {
+                for slide in slides {
+                    if fields[slide.id] == nil {
+                        var values = [slide.title, slide.section, slide.speakerNotes]
+                        for object in slide.objects {
+                            if object.kind == .text { values.append(object.text) }
+                            if let table = object.table { values.append(contentsOf: table.cells.map(\.text)) }
+                        }
+                        fields[slide.id] = values.joined(separator: "\n")
+                    }
+                    if fields[slide.id]?.range(of: search, options: .caseInsensitive, locale: .current) != nil {
+                        hits[slide.id] = SlideSearchHit.first(on: slide, query: search)
+                    }
+                }
+            }
+            query = search
+        }
+        selectedFilter = filter
+        results = slides.filter { filter.includes($0) && (search.isEmpty || hits[$0.id] != nil) }
+        return results
+    }
+
+    func hit(_ slide: Slide, search: String) -> SlideSearchHit? {
+        guard !search.isEmpty else { return nil }
+        return query == search ? hits[slide.id] : SlideSearchHit.first(on: slide, query: search)
+    }
+}

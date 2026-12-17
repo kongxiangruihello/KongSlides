@@ -41,6 +41,20 @@ enum ClassroomExport {
                 if pages.1.importReport?.diagnostics.contains(where: { $0.impact == .pageUnavailable }) == true {
                     flags.append("整页未能读回")
                 }
+                func content(_ page: Slide) -> [SlideObject] {
+                    page.objects.filter { $0.decorationSource == nil }
+                }
+                let before = content(pages.0), after = content(pages.1)
+                if before.filter({ $0.kind == .text }).map(\.text) != after.filter({ $0.kind == .text }).map(\.text) {
+                    flags.append("正文")
+                }
+                if before.compactMap({ $0.table?.cells.map(\.text) }) != after.compactMap({ $0.table?.cells.map(\.text) }) {
+                    flags.append("表格内容")
+                }
+                let images = before.compactMap { $0.imageID.flatMap { expected.images[$0] } }
+                let restored = after.compactMap { $0.imageID.flatMap { actual.images[$0] } }
+                if images != restored { flags.append("图片或资源关系") }
+                if before.compactMap(\.movie) != after.compactMap(\.movie) { flags.append("视频或资源关系") }
                 if !flags.isEmpty {
                     differences.append(.init(id: pages.0.id, number: index + 1, detail: flags.joined(separator: "、")))
                 }
@@ -74,14 +88,16 @@ enum ClassroomExport {
         return try output.validated()
     }
 
-    static func image(_ slide: Slide, images: [UUID: Data], canvas: SlideCanvas, longEdge: Double = 1920) -> Data? {
+    static func image(_ slide: Slide, images: [UUID: Data], canvas: SlideCanvas, longEdge: Double = 1920, cache: SlideImageCache? = nil) -> Data? {
         let scale = longEdge / max(canvas.width, canvas.height)
         guard let context = CGContext(data: nil, width: max(1, Int(canvas.width * scale)),
                                       height: max(1, Int(canvas.height * scale)), bitsPerComponent: 8,
                                       bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         context.scaleBy(x: scale, y: scale)
-        SlideDrawing.draw(slide, images: images, in: context, canvas: canvas)
+        SlideDrawing.draw(slide, images: images, in: context, canvas: canvas, cachedPicture: cache.map { store in
+            { data, id in store.picture(data, id: id, thumbnail: true) }
+        })
         guard let image = context.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }

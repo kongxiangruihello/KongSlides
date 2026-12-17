@@ -34,6 +34,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published private(set) var dualScreen = false
     @Published var showSingleScreenControls = true
     let playback = MoviePlayback()
+    let imageCache = SlideImageCache(projecting: true)
     private var playbackUpdates: AnyCancellable?
     var playingID: UUID? { playback.id }
     var player: AVPlayer? { playback.player }
@@ -102,6 +103,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         rehearsalCompletion = onRehearsalFinished
         reviewCompletion = onReview
         customPositions = route
+        warmPages()
         visited = [first]
         showStartIndex = first
         if onRehearsalFinished != nil || onReview != nil {
@@ -192,6 +194,11 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             if !visited.contains(position) { visited.append(position) }
         }
         index = position
+        warmPages()
+    }
+
+    private func warmPages() {
+        imageCache.preload(deck, positions: [index, sequentialIndex(1), sequentialIndex(-1)].compactMap { $0 })
     }
 
     func returnToRegularSlide() {
@@ -229,10 +236,11 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         let results = rehearsal
         let onReview = reviewCompletion
         let route = customPositions ?? deck.slides.indices.filter { $0 >= showStartIndex && !deck.slides[$0].isBackup }
+        let visitedSet = Set(visited)
         let summary = active && onReview != nil ? ClassroomReview(
             date: started, lastPage: deck.slides[index].id,
             visited: visited.map { deck.slides[$0].id },
-            skipped: route.filter { !visited.contains($0) }.map { deck.slides[$0].id },
+            skipped: route.filter { !visitedSet.contains($0) }.map { deck.slides[$0].id },
             chapters: results.map { .init(id: $0.id, title: $0.title, plannedMinutes: $0.plannedMinutes, seconds: $0.seconds) }
         ) : nil
         rehearsalCompletion = nil
@@ -261,6 +269,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             window.orderOut(nil)
             window.close()
         }
+        imageCache.clear()
         completion?(results)
         if let summary { onReview?(summary) }
     }
@@ -386,7 +395,7 @@ private struct ProjectionView: View {
         ZStack {
             session.whiteScreen ? Color.white : Color.black
             if !session.projectionBlanked {
-                SlideSurface(slide: session.deck.slides[session.index], images: session.deck.images, canvas: session.deck.pageCanvas)
+                SlideSurface(slide: session.deck.slides[session.index], images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
                     .overlay { MovieOverlay(session: session) }
                     .overlay { PresentationInk(session: session, interactive: !session.dualScreen) }
             }
@@ -475,7 +484,7 @@ private struct PresenterView: View {
     private var previewColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("当前投影 · 第 \(session.index + 1) 页").font(.headline)
-            SlideSurface(slide: slide, images: session.deck.images, canvas: session.deck.pageCanvas)
+            SlideSurface(slide: slide, images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
                 .overlay { PresentationInk(session: session, interactive: true) }
                 .frame(maxHeight: 170)
             HStack {
@@ -490,7 +499,7 @@ private struct PresenterView: View {
             }
             Text("下一页").font(.headline)
             if let next = session.sequentialIndex(1) {
-                SlideSurface(slide: session.deck.slides[next], images: session.deck.images, canvas: session.deck.pageCanvas)
+                SlideSurface(slide: session.deck.slides[next], images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
                     .frame(maxHeight: 150)
             } else {
                 Text("已到最后一页").foregroundStyle(.secondary)
@@ -648,7 +657,7 @@ private struct PresenterSearchView: View {
                 if let active {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("待切换第 \(active + 1) 页").font(.headline)
-                        SlideSurface(slide: session.deck.slides[active], images: session.deck.images, canvas: session.deck.pageCanvas)
+                        SlideSurface(slide: session.deck.slides[active], images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
                     }
                 }
             }

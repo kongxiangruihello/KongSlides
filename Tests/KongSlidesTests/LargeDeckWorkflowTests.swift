@@ -1,0 +1,83 @@
+import Foundation
+import XCTest
+@testable import KongSlides
+
+final class LargeDeckWorkflowTests: XCTestCase {
+    func testPowerPointScaleAndFirstPage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for count in [500, 1000, 2000, 5000] {
+            try autoreleasepool {
+                let url = root.appendingPathComponent("\(count).pptx")
+                let pages = (1...count).map { Slide.titleSlide("第 \($0) 页", subtitle: "中华文明史") }
+                try PowerPoint.write(Deck(slides: pages), to: url)
+                var completed = 0
+                var first: Double?
+                let start = OpenTiming.now
+                let loaded = try PowerPoint.read(url, progress: { done, _ in completed = done }, firstPage: { page, _, _ in
+                    XCTAssertEqual(page.title, "第 1 页")
+                    first = OpenTiming.now - start
+                }, prepareImage: { $0 }).deck
+                XCTAssertEqual(completed, count)
+                XCTAssertEqual(loaded.slides.map(\.title), pages.map(\.title))
+                let elapsed = OpenTiming.now - start
+                let directory = SlideDirectory()
+                let searchStart = OpenTiming.now
+                XCTAssertEqual(directory.matching(loaded.slides, filter: .all, search: "中华文明史").count, count)
+                let search = OpenTiming.now - searchStart
+                print("SCALE pages=\(count) firstParsed=\(try XCTUnwrap(first)) import=\(elapsed) search=\(search)")
+            }
+        }
+    }
+
+    func testIndexTracksEditsAndMoves() {
+        let directory = SlideDirectory()
+        var slides = [Slide.titleSlide("孔子", subtitle: "论语"), Slide.titleSlide("孟子", subtitle: "大学")]
+        let id = slides[0].id
+        XCTAssertEqual(directory.matching(slides, filter: .all, search: "孔子").first?.id, id)
+        slides.reverse()
+        XCTAssertEqual(directory.position(id, in: slides), 1)
+        slides[1].objects[0].text = "荀子"
+        XCTAssertTrue(directory.matching(slides, filter: .all, search: "孔子").isEmpty)
+        slides[1].speakerNotes = "孔子"
+        XCTAssertEqual(directory.matching(slides, filter: .all, search: "孔子").count, 1)
+        XCTAssertEqual(directory.hit(slides[1], search: "孔子")?.field, "讲稿")
+    }
+
+    func testRecoveryUsesSharedAssetsAndRejectsCorruption() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DeckStorage(folder: root)
+        let bytes = Data(repeating: 41, count: 65536)
+        let id = UUID()
+        let movie = SlideMovie(format: .mp4, bytes: bytes)
+        let object = SlideObject(kind: .image, imageID: id, movie: movie)
+        var deck = Deck(slides: [Slide(objects: [object]), Slide(objects: [object])], images: [id: Data([1,2,3])])
+        try store.write(deck)
+        let asset = root.appendingPathComponent(LargeMedia.digest(bytes))
+        let stamp = try XCTUnwrap(NativeDocumentStamp(at: asset))
+        deck.slides[1].speakerNotes = "修改讲稿"
+        try store.write(deck)
+        XCTAssertEqual(NativeDocumentStamp(at: asset), stamp)
+        XCTAssertEqual(try store.load(), deck)
+        try Data([0]).write(to: asset, options: .atomic)
+        XCTAssertThrowsError(try store.load())
+    }
+
+    func testPNGReuseAndAudit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pptx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUt0piYGBgYmBgYGBgAAAIqwC/4jgdqwAAAABJRU5ErkJggg=="))
+        let a = UUID(), b = UUID()
+        let deck = Deck(slides: [Slide(objects: [SlideObject(kind: .image, imageID: a),
+                                                 SlideObject(kind: .image, imageID: b)])], images: [a: bytes, b: bytes])
+        try PowerPoint.write(deck, to: url)
+        let restored = try PowerPoint.readForEditor(url).deck
+        XCTAssertEqual(restored.images.count, 1)
+        XCTAssertEqual(restored.images.values.first, bytes)
+        let audit = ClassroomExport.checkPowerPoint(deck, at: url)
+        XCTAssertEqual(audit.checkedPages, 1)
+        XCTAssertTrue(audit.differences.isEmpty)
+    }
+}

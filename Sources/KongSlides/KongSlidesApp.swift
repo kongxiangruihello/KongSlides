@@ -59,6 +59,8 @@ struct EditorView: View {
     let documentIdentity: UUID
     @State private var slideID: UUID?
     @State private var imageCache = SlideImageCache()
+    @State private var directory = SlideDirectory()
+    @State private var scrollingCards = false
     @State private var showOpenTiming = false
     @State private var classroomSheet: ClassroomToolSheet?
     @State private var exportReceipt: ExportReceipt?
@@ -147,7 +149,7 @@ struct EditorView: View {
     }
 
     private var deck: Deck { document.deck }
-    private var index: Int { deck.slides.firstIndex { $0.id == slideID } ?? 0 }
+    private var index: Int { directory.position(slideID, in: deck.slides) ?? 0 }
     private var slide: Slide { deck.slides[index] }
     private var selectedPages: Set<UUID> { selectedPageIDs.intersection(deck.slides.map(\.id)) }
     private var selectedObjects: Set<UUID> {
@@ -206,6 +208,7 @@ struct EditorView: View {
             if event.modifierFlags.contains(.option) { canvasSnap = nil }
         }))
         .onAppear {
+            imageCache.preload(deck, positions: [index, index + 1])
             if deck.slides.first?.id != slideID { pageToReveal = slideID }
             if deck.importedTitle != nil && deck.slides.contains(where: { $0.importReport != nil }) {
                 reviewMode = .imported
@@ -213,6 +216,8 @@ struct EditorView: View {
             if RecoverySession.shared.shouldOffer() { recoverySheet = true }
         }
         .onDisappear {
+            previewPlayback.stop()
+            imageCache.clear()
             importTask?.cancel()
             recoveryPending?.cancel()
             edgeScroll?.cancel()
@@ -413,6 +418,8 @@ struct EditorView: View {
             Button("取消", role: .cancel) { pendingDeletion = [] }
         } message: { Text("所选页面及其讲稿会一起移除。") }
         .onChange(of: slide.id) {
+            previewPlayback.stop()
+            imageCache.preload(deck, positions: [index + 1, index - 1])
             session.rememberPage(slide.id, for: documentIdentity)
             if selection == nil { objectID = nil }
             additionalObjects.removeAll()
@@ -711,7 +718,7 @@ struct EditorView: View {
     }
 
     private var filteredSlides: [Slide] {
-        deck.slides.filter { slideFilter.includes($0) && (search.isEmpty || SlideSearchHit.first(on: $0, query: search) != nil) }
+        directory.matching(deck.slides, filter: slideFilter, search: search)
     }
 
     private var visibleSlides: [Slide] {
@@ -725,7 +732,7 @@ struct EditorView: View {
 
     private func slideRow(_ row: Slide) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            let position = deck.slides.firstIndex { $0.id == row.id } ?? 0
+            let position = directory.position(row.id, in: deck.slides) ?? 0
             if !row.section.isEmpty && (!search.isEmpty || position == 0 || deck.slides[position - 1].section != row.section) {
                 if search.isEmpty {
                     Button {
@@ -752,8 +759,8 @@ struct EditorView: View {
             let isSelected = isCurrent || selectedPageIDs.contains(row.id)
             Button { chooseSidebarPage(row.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    SlideSurface(slide: row, images: deck.images, canvas: deck.pageCanvas,
-                                 imageCache: imageCache, thumbnail: true)
+                    PageThumbnail(input: .init(row, in: deck), scrolling: scrollingCards, cache: imageCache)
+                        .equatable()
                         .frame(maxHeight: 156)
                         .clipShape(.rect(cornerRadius: 4))
                         .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.24)))
@@ -770,7 +777,7 @@ struct EditorView: View {
                         Spacer(minLength: 0)
                     }
                     .font(.caption)
-                    if let hit = SlideSearchHit.first(on: row, query: search) {
+                    if let hit = directory.hit(row, search: search) {
                         let snippet = Text(hit.field + " · " + hit.before)
                             + Text(hit.match).bold().foregroundColor(.accentColor)
                             + Text(hit.after)
@@ -2707,6 +2714,7 @@ struct EditorView: View {
             .listStyle(.sidebar)
             .coordinateSpace(name: "sidebar-viewport")
             .accessibilityIdentifier("sidebar-list")
+            .onScrollPhaseChange { _, phase in scrollingCards = phase == .decelerating || phase == .animating }
             .onPreferenceChange(SidebarRowPositions.self) { positions in
                 let visible = positions.filter { $0.value >= -8 }.min { $0.value < $1.value }?.key
                 sidebarVisibleChapter = visible

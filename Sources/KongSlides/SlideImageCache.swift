@@ -19,9 +19,50 @@ final class SlideImageCache: @unchecked Sendable {
     private let previewLock = NSLock()
     private let fullLock = NSLock()
 
-    init() {
-        previews.totalCostLimit = 24 * 1024 * 1024
-        full.totalCostLimit = 96 * 1024 * 1024
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical, .normal], queue: .global(qos: .utility))
+    private let longEdge: Int
+    private let pendingLock = NSLock()
+    private var pending: Task<Void, Never>?
+    private var constrained = false
+
+    init(projecting: Bool = false) {
+        longEdge = projecting ? 3840 : 2560
+        let mb = 1024 * 1024
+        let memory = Int(ProcessInfo.processInfo.physicalMemory / UInt64(mb))
+        previews.totalCostLimit = min(48, max(12, memory / 512)) * mb
+        full.totalCostLimit = min(256, max(64, memory / 128)) * mb
+        pressure.setEventHandler { [weak self] in
+            guard let self else { return }
+            let low = !self.pressure.data.contains(.normal)
+            self.pendingLock.withLock { self.constrained = low }
+            if low { self.clear() }
+        }
+        pressure.resume()
+    }
+
+    deinit { pressure.cancel(); pending?.cancel() }
+
+    func clear() {
+        pendingLock.withLock { pending?.cancel(); pending = nil }
+        previews.removeAllObjects()
+        full.removeAllObjects()
+    }
+
+    func preload(_ deck: Deck, positions: [Int]) {
+        let ids = positions.filter { deck.slides.indices.contains($0) }
+            .flatMap { deck.slides[$0].objects.compactMap(\.imageID) }
+        let assets = ids.prefix(16).compactMap { id in deck.images[id].map { (id, $0) } }
+        pendingLock.withLock {
+            pending?.cancel()
+            guard !constrained, !assets.isEmpty else { pending = nil; return }
+            pending = Task.detached(priority: .utility) { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                for (id, data) in assets {
+                    if Task.isCancelled { break }
+                    _ = self?.picture(data, id: id, thumbnail: false)
+                }
+            }
+        }
     }
 
     func picture(_ data: Data, id: UUID, thumbnail: Bool) -> CGImage? {
@@ -35,11 +76,15 @@ final class SlideImageCache: @unchecked Sendable {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         let image: CGImage?
-        if thumbnail {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let size = max(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                       properties?[kCGImagePropertyPixelHeight] as? Int ?? 0)
+        let limit = thumbnail ? 384 : longEdge
+        if thumbnail || size > limit {
             image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: 384
+                kCGImageSourceThumbnailMaxPixelSize: limit
             ] as CFDictionary)
             ?? CGImageSourceCreateImageAtIndex(source, 0, options)
         } else {
