@@ -197,8 +197,9 @@ struct MovieSurface: View {
         let y = object.frame.midY * scale
         let bottom = object.frame.maxY * scale
         let barWidth: CGFloat = min(max(110, canvas.width - 8), max(272, width - 8))
-        let barX = min(canvas.width - barWidth / 2 - 4, max(barWidth / 2 + 4, x))
-        let barY = bottom + 44 <= canvas.height ? bottom + 23 : max(19, min(canvas.height - 19, bottom - 24))
+        let margin: CGFloat = barWidth * 0.5 + 4
+        let barX: CGFloat = min(canvas.width - margin, max(margin, x))
+        let barY: CGFloat = bottom + 44 <= canvas.height ? bottom + 23 : max(19, min(canvas.height - 19, bottom - 24))
         ZStack(alignment: .topLeading) {
             if playback.id == object.id, let player = playback.player {
                 ProjectionPlayerView(player: player).frame(width: width, height: height)
