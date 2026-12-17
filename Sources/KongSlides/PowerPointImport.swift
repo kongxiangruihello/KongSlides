@@ -28,6 +28,9 @@ enum PowerPointReadError: LocalizedError {
 }
 
 extension PowerPoint {
+    static let maxImportedSlides = 5_000
+    static let maxNonVideoReadBytes = 1_536 * 1024 * 1024
+
     struct ImportedDeck {
         let deck: Deck
     }
@@ -46,7 +49,9 @@ extension PowerPoint {
               let slideIDs = root.child("sldIdLst")?.children(named: "sldId"), !slideIDs.isEmpty else {
             throw PowerPointReadError.invalidPart(presentationPath)
         }
-        guard slideIDs.count <= 500 else { throw PowerPointReadError.limit("幻灯片数量（最多 500 页）") }
+        guard slideIDs.count <= maxImportedSlides else {
+            throw PowerPointReadError.limit("幻灯片数量（共 \(slideIDs.count) 页，最多 \(maxImportedSlides) 页）")
+        }
         progress?(0, slideIDs.count)
         let factor = min(1 / 12_700.0, 2000 / max(cx, cy))
         let canvas = SlideCanvas(width: cx * factor, height: cy * factor)
@@ -400,7 +405,7 @@ private final class PresentationArchive {
     private var layouts: [String: PowerPointLayout] = [:]
     private var inheritedParts: [String: XMLElement] = [:]
     private var inheritedRelationships: [String: PartRelationships] = [:]
-    private var remaining = 192 * 1024 * 1024
+    private var remaining = PowerPoint.maxNonVideoReadBytes
     private var videoRemaining = 4 * SlideMovie.maxBytes
     private var movies: [String: Data] = [:]
 
