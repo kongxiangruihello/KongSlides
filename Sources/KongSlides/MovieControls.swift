@@ -191,12 +191,12 @@ struct MovieSurface: View {
     let editing: Bool
 
     var body: some View {
-        let width = object.width * scale
-        let height = object.height * scale
+        let width = CGFloat(object.width) * scale
+        let height = CGFloat(object.height) * scale
         let x = object.frame.midX * scale
         let y = object.frame.midY * scale
         let bottom = object.frame.maxY * scale
-        let barWidth = min(max(110, canvas.width - 8), max(272, width - 8))
+        let barWidth: CGFloat = min(max(110, canvas.width - 8), max(272, width - 8))
         let barX = min(canvas.width - barWidth / 2 - 4, max(barWidth / 2 + 4, x))
         let barY = bottom + 44 <= canvas.height ? bottom + 23 : max(19, min(canvas.height - 19, bottom - 24))
         ZStack(alignment: .topLeading) {

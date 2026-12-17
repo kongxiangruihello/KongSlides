@@ -51,7 +51,7 @@ struct DeckStorage {
     }
 
     // Accessed only by the recovery serial queue. Dropped with its document.
-    final class Revision {
+    final class Revision: @unchecked Sendable {
         var pages = [UUID: (slide: Slide, key: String, assets: Set<String>)]()
         var images = [UUID: (data: Data, key: String)]()
     }
