@@ -60,6 +60,21 @@ final class LargeDeckWorkflowTests: XCTestCase {
         }
     }
 
+    func testChunkedNativeSaveReadableByLegacyDecoder() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".kongslides")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let id = UUID()
+        let bytes = Data(repeating: 255, count: 768 * 1024 + 2)
+        let video = SlideMovie(format: .mov, bytes: Data(repeating: 29, count: 1_048_577))
+        let slide = Slide(objects: [SlideObject(kind: .image, imageID: id, movie: video)])
+        var deck = Deck(slides: [slide], images: [id: bytes])
+        for revision in 1...2 {
+            deck.slides[0].speakerNotes = "KongSlides-素材 \(revision)"
+            try SlidesDocument(deck: deck).writeNative(to: url)
+            XCTAssertEqual(try JSONDecoder().decode(Deck.self, from: Data(contentsOf: url)), deck)
+        }
+    }
+
     func testMappedMovieIndependentOfOriginal() throws {
         let source = Data(repeating: 37, count: 9 << 20)
         let copy = try LargeMedia.fileBacked(source)

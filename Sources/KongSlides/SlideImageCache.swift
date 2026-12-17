@@ -16,8 +16,8 @@ final class SlideImageCache: @unchecked Sendable {
 
     private let previews = NSCache<NSUUID, Entry>()
     private let full = NSCache<NSUUID, Entry>()
-    private let previewLock = NSLock()
-    private let fullLock = NSLock()
+    // Separate locks prevent an unrelated prefetch from delaying the current page.
+    private let locks = (0..<32).map { _ in NSLock() }
 
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical, .normal], queue: .global(qos: .utility))
     private let longEdge: Int
@@ -68,7 +68,7 @@ final class SlideImageCache: @unchecked Sendable {
     func picture(_ data: Data, id: UUID, thumbnail: Bool) -> CGImage? {
         let cache = thumbnail ? previews : full
         let key = id as NSUUID
-        let lock = thumbnail ? previewLock : fullLock
+        let lock = locks[(thumbnail ? 0 : 16) + (id.hashValue & 15)]
         // A single decode per variant, including concurrently rendered thumbnail rows.
         lock.lock()
         defer { lock.unlock() }

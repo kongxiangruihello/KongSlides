@@ -2879,8 +2879,8 @@ extension PowerPoint {
             let start = OpenTiming.now
             defer { imageTime?(OpenTiming.now - start) }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            if let type = CGImageSourceGetType(source) as String?,
-               [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
+            if let type = CGImageSourceGetType(source),
+               [UTType.png.identifier, UTType.jpeg.identifier].contains(type as String),
                CGImageSourceGetStatus(source) == .statusComplete,
                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1,

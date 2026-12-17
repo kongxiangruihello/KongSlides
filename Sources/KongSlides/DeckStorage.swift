@@ -154,7 +154,9 @@ enum LastImport {
     private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v1")
     static func key(_ url: URL) -> String? {
         guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 512 * 1024 * 1024 else { return nil }
-        return LargeMedia.digest(Data("\(url.path)|\(stamp.inode)|\(stamp.modified.timeIntervalSince1970)|\(stamp.size)".utf8))
+        guard let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .attributeModificationDateKey]),
+              let changed = values.attributeModificationDate else { return nil }
+        return LargeMedia.digest(Data("\(url.path)|\(stamp.inode)|\(stamp.modified.timeIntervalSince1970)|\(stamp.size)|\(changed.timeIntervalSince1970)".utf8))
     }
     static func load(_ key: String) -> Deck? {
         let folder = root.appendingPathComponent(key)

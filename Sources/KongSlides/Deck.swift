@@ -28,8 +28,7 @@ struct SlidesDocument {
     }
 
     func writeNative(to url: URL) throws {
-        let data = try JSONEncoder().encode(deck.validated())
-        try data.write(to: url, options: .atomic)
+        try NativeWriter.write(deck.validated(), to: url)
     }
 }
 

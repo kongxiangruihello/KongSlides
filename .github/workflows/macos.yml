@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Run tests
@@ -54,8 +54,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_032:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.32')
+  publish_033:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.2.33')
     needs: windows_pptx
     permissions:
       contents: write
@@ -70,11 +70,12 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          mv KongSlides-macOS-preview.zip KongSlides-0.2.32-macOS-preview.zip
-          if gh release view v0.2.32 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="0.2.33" and p["CFBundleVersion"]=="39"'
+          mv KongSlides-macOS-preview.zip KongSlides-0.2.33-macOS-preview.zip
+          if gh release view v0.2.33 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v0.2.32 KongSlides-0.2.32-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.32' --notes 'PPTX 导入页数从 500 页提高到 5,000 页，非视频内容累计读取上限由 192 MB 提高到 1.5 GB（1,536 MB）。视频限制保持不变。'
+            gh release create v0.2.33 KongSlides-0.2.33-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.2.33' --notes '优化长课件首页预览、翻页和搜索，预读相邻页图片，保留常规 JPEG 与 PNG 原图。分块写入原生课件素材，增量保存恢复副本，增强 PPTX 导出核对。保留 5,000 页和 1.5 GB 非视频读取上限。回退前请将恢复副本另存为原生课件。'
           fi
-          gh release view v0.2.32 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v0.2.32 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.32-macOS-preview.zip" and .size > 0 and .state == "uploaded")'
+          gh release view v0.2.33 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v0.2.33 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.2.33-macOS-preview.zip" and .size > 0 and .state == "uploaded")'
