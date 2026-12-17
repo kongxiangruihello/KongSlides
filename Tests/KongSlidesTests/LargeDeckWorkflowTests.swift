@@ -31,6 +31,41 @@ final class LargeDeckWorkflowTests: XCTestCase {
         }
     }
 
+    func testExactReadBoundaryAndIndependentMovieBudget() {
+        var limits = ImportAllowance()
+        for _ in 0..<31 {
+            XCTAssertEqual(limits.available(maximum: 48 << 20, video: false), 48 << 20)
+            limits.consume(48 << 20, video: false)
+        }
+        limits.consume((48 << 20) - 1, video: false)
+        XCTAssertEqual(limits.available(maximum: 65536, video: false), 1)
+        limits.consume(1, video: false)
+        XCTAssertEqual(limits.available(maximum: 1, video: false), 0)
+        XCTAssertEqual(limits.available(maximum: SlideMovie.maxBytes, video: true), SlideMovie.maxBytes)
+    }
+
+    func testLegacyRecoveryAndRepeatedReads() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let deck = Deck(slides: (1...100).map { Slide.titleSlide("第 \($0) 页", subtitle: "课件") })
+        let url = root.appendingPathComponent("Deck.kongslides")
+        try SlidesDocument(deck: deck).writeNative(to: url)
+        let entry = RecoveryEntry(id: UUID(), url: root, name: "旧版", savedAt: Date())
+        XCTAssertEqual(try RecoveryFiles.read(entry), deck)
+        for _ in 0..<20 {
+            try autoreleasepool {
+                XCTAssertEqual(try SlidesDocument.readNative(url).deck, deck)
+            }
+        }
+    }
+
+    func testMappedMovieIndependentOfOriginal() throws {
+        let source = Data(repeating: 37, count: 9 << 20)
+        let copy = try LargeMedia.fileBacked(source)
+        XCTAssertEqual(copy, source)
+    }
+
     func testIndexTracksEditsAndMoves() {
         let directory = SlideDirectory()
         var slides = [Slide.titleSlide("孔子", subtitle: "论语"), Slide.titleSlide("孟子", subtitle: "大学")]
@@ -49,16 +84,17 @@ final class LargeDeckWorkflowTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = DeckStorage(folder: root)
+        let revision = DeckStorage.Revision()
         let bytes = Data(repeating: 41, count: 65536)
         let id = UUID()
         let movie = SlideMovie(format: .mp4, bytes: bytes)
         let object = SlideObject(kind: .image, imageID: id, movie: movie)
         var deck = Deck(slides: [Slide(objects: [object]), Slide(objects: [object])], images: [id: Data([1,2,3])])
-        try store.write(deck)
+        try store.write(deck, revision: revision)
         let asset = root.appendingPathComponent(LargeMedia.digest(bytes))
         let stamp = try XCTUnwrap(NativeDocumentStamp(at: asset))
         deck.slides[1].speakerNotes = "修改讲稿"
-        try store.write(deck)
+        try store.write(deck, revision: revision)
         XCTAssertEqual(NativeDocumentStamp(at: asset), stamp)
         XCTAssertEqual(try store.load(), deck)
         try Data([0]).write(to: asset, options: .atomic)

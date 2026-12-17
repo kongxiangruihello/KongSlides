@@ -82,7 +82,13 @@ struct PowerPointZipIndex {
             switch entry.method {
             case 0:
                 guard entry.packedSize == entry.size else { return nil }
-                data = Data(bytes: packed, count: entry.size)
+                // A stored movie can be copied from the mapped ZIP straight to its
+                // private backing file without allocating a second 1 GB buffer.
+                if entry.size >= 8 * 1024 * 1024 && maximum > 48 * 1024 * 1024 {
+                    data = archive[start..<(start + entry.size)]
+                } else {
+                    data = Data(bytes: packed, count: entry.size)
+                }
             case 8:
                 guard let inflated = Self.inflate(packed, count: entry.packedSize, size: entry.size) else { return nil }
                 data = inflated

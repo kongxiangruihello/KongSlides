@@ -23,6 +23,7 @@ struct DeckStorage {
         let header: String
         let pages: [String]
         let assets: [String]
+        let imageKeys: [UUID: String]?
     }
     private var pointer: URL { folder.appendingPathComponent("current") }
     private func path(_ key: String) throws -> URL {
@@ -49,30 +50,67 @@ struct DeckStorage {
         return key
     }
 
-    func write(_ input: Deck) throws {
+    // Accessed only by the recovery serial queue. Dropped with its document.
+    final class Revision {
+        var pages = [UUID: (slide: Slide, key: String, assets: Set<String>)]()
+        var images = [UUID: (data: Data, key: String)]()
+    }
+
+    func write(_ input: Deck, revision: Revision? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var assets = Set<String>()
+        var referenced = Set<String>()
         encoder.dataEncodingStrategy = .custom { data, target in
             let key = try store(data)
-            assets.insert(key)
+            referenced.insert(key)
             var value = target.singleValueContainer()
             try value.encode(key)
         }
         var header = try input.validated()
         let slides = header.slides
         header.slides = []
-        let meta = try store(encoder.encode(header))
-        let pages = try slides.map { page in
+        let next = Revision()
+        var imageKeys = [UUID: String]()
+        for (id, data) in header.images {
             try Task.checkCancellation()
-            return try store(encoder.encode(page))
+            let hash: String
+            if let previous = revision?.images[id], previous.data == data,
+               fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path) {
+                hash = previous.key
+            } else { hash = try store(data) }
+            next.images[id] = (data, hash)
+            imageKeys[id] = hash
+            assets.insert(hash)
         }
-        let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted())
+        header.images = [:]
+        let meta = try store(encoder.encode(header))
+        assets.formUnion(referenced)
+        var pages = [String]()
+        for page in slides {
+            try Task.checkCancellation()
+            if let previous = revision?.pages[page.id], previous.slide == page,
+               fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path),
+               previous.assets.allSatisfy({ fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                next.pages[page.id] = previous
+                pages.append(previous.key)
+                assets.formUnion(previous.assets)
+            } else {
+                referenced = []
+                let key = try store(encoder.encode(page))
+                next.pages[page.id] = (page, key, referenced)
+                pages.append(key)
+                assets.formUnion(referenced)
+            }
+        }
+        let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted(), imageKeys: imageKeys)
         let key = try store(JSONEncoder().encode(manifest))
         // Publish only after all referenced files exist. Never mutate a live blob.
         try Data(key.utf8).write(to: pointer, options: .atomic)
+        revision?.pages = next.pages
+        revision?.images = next.images
         let live = assets.union(pages).union([meta, key])
         for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !live.contains(name) {
             if let url = try? path(name) { try? fm.removeItem(at: url) }
@@ -92,6 +130,15 @@ struct DeckStorage {
             return data
         }
         var result = try decoder.decode(Deck.self, from: read(manifest.header))
+        for (id, hash) in manifest.imageKeys ?? [:] {
+            try Task.checkCancellation()
+            if let cached = dataByKey[hash] { result.images[id] = cached }
+            else {
+                let data = try read(hash)
+                dataByKey[hash] = data
+                result.images[id] = data
+            }
+        }
         guard !manifest.pages.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         result.slides = try manifest.pages.map { page in
             try Task.checkCancellation()

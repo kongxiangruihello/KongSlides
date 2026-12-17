@@ -72,6 +72,8 @@ final class EditorFileSession {
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
     var homeAction: HomeActionRequest?
+    @ObservationIgnored private var workSummary: (slides: [Slide], backups: Int, repairs: Int)?
+    @ObservationIgnored private let workplaceIndex = SlideDirectory()
     @ObservationIgnored private var storedPreviewTask: Task<Void, Never>?
 
     @ObservationIgnored weak var editorWindow: NSWindow?
@@ -171,15 +173,18 @@ final class EditorFileSession {
     private func recordWorkplace(_ url: URL, renderThumbnail: Bool = false) {
         let path = HomeLibrary.path(url)
         let deck = document.deck
-        guard let page = deck.slides.firstIndex(where: { $0.id == activePageID }) else { return }
+        guard let page = workplaceIndex.position(activePageID, in: deck.slides) else { return }
+        if workSummary?.slides != deck.slides {
+            workSummary = (deck.slides, deck.slides.count(where: \.isBackup), deck.slides.count { slide in
+                slide.importReport?.repair == nil && slide.importReport?.diagnostics.contains { $0.impact == .pageUnavailable } == true
+            })
+        }
         let current = deck.slides[page]
         let previous = homeLibrary.previews[path]
         let summary = HomeLibrary.Preview(title: current.title, section: current.section,
             page: page + 1, pageID: current.id, total: deck.slides.count,
-            backups: deck.slides.count(where: \.isBackup),
-            pendingRepairs: deck.slides.count { slide in
-                slide.importReport?.repair == nil && slide.importReport?.diagnostics.contains { $0.impact == .pageUnavailable } == true
-            }, thumbnailPNG: previous?.pageID == current.id ? previous?.thumbnailPNG : nil,
+            backups: workSummary?.backups ?? 0,
+            pendingRepairs: workSummary?.repairs ?? 0, thumbnailPNG: previous?.pageID == current.id ? previous?.thumbnailPNG : nil,
             coverPNG: previous?.coverPNG,
             preflightPages: previous?.preflightPages)
         if previous != summary || homeLibrary.lastEdited != path {
@@ -193,13 +198,15 @@ final class EditorFileSession {
             storedPreviewTask?.cancel()
             let cover = deck.slides[0]
             let imageIDs = Set((current.objects + cover.objects).compactMap(\.imageID))
-            let images = deck.images.filter { imageIDs.contains($0.key) }
+            var images = [UUID: Data]()
+            for id in imageIDs { images[id] = deck.images[id] }
+            let selectedImages = images
             let canvas = deck.pageCanvas
             storedPreviewTask = Task {
                 do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
                 let thumbnails = await Task.detached(priority: .utility) {
-                    let page = HomeThumbnail.render(current, images: images, canvas: canvas)
-                    let first = current.id == cover.id ? page : HomeThumbnail.render(cover, images: images, canvas: canvas)
+                    let page = HomeThumbnail.render(current, images: selectedImages, canvas: canvas)
+                    let first = current.id == cover.id ? page : HomeThumbnail.render(cover, images: selectedImages, canvas: canvas)
                     return (page, first)
                 }.value
                 guard !Task.isCancelled, homeLibrary.previews[path]?.pageID == current.id else { return }
@@ -212,7 +219,7 @@ final class EditorFileSession {
     }
 
     func rememberPage(_ page: UUID, for editor: UUID) {
-        guard editor == identity, document.deck.slides.contains(where: { $0.id == page }) else { return }
+        guard editor == identity, workplaceIndex.position(page, in: document.deck.slides) != nil else { return }
         activePageID = page
         if let fileURL { positions.remember(page, for: fileURL) }
         if let url = currentDocumentURL { recordWorkplace(url, renderThumbnail: true) }
@@ -367,6 +374,8 @@ final class EditorFileSession {
                          source: URL? = nil, isClosing: Bool = false) {
         storedPreviewTask?.cancel()
         storedPreviewTask = nil
+        workSummary = nil
+        _ = workplaceIndex.position(nil, in: [])
         undoManager.removeAllActions()
         document = SlidesDocument(deck: deck)
         exportReceipt = nil
@@ -556,7 +565,7 @@ final class EditorFileSession {
         return window.makeFirstResponder(nil)
     }
 
-    func confirmReplacement() -> Bool {
+    func confirmReplacement(saveBeforeClosing: (() -> Void)? = nil) -> Bool {
         guard !saving, !saveDialogOpen, endTextEditing() else { return false }
         guard isEdited else { return true }
         let alert = NSAlert()
@@ -566,7 +575,9 @@ final class EditorFileSession {
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "不保存")
         switch alert.runModal() {
-        case .alertFirstButtonReturn: return save()
+        case .alertFirstButtonReturn:
+            if let saveBeforeClosing { saveBeforeClosing(); return false }
+            return save()
         case .alertThirdButtonReturn: return true
         default: return false
         }

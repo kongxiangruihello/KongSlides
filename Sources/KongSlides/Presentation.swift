@@ -270,6 +270,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             window.close()
         }
         imageCache.clear()
+        index = 0
+        deck = Deck()
         completion?(results)
         if let summary { onReview?(summary) }
     }

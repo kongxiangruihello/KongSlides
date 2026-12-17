@@ -40,11 +40,12 @@ struct PageThumbnail: View, Equatable {
             }
             .onChange(of: input) { raster = nil }
             .task(id: Request(input: input, scrolling: scrolling)) {
-                guard !scrolling else { return }
-                do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
-                let bytes = await ThumbnailStore.shared.render(input, cache: cache)
+                if !scrolling {
+                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                }
+                let bytes = await ThumbnailStore.shared.render(input, cache: cache, cachedOnly: scrolling)
                 guard !Task.isCancelled else { return }
-                raster = bytes.flatMap { NSImage(data: $0) }
+                if let bytes { raster = NSImage(data: bytes) }
             }
     }
     private struct Request: Equatable {
@@ -57,7 +58,7 @@ private actor ThumbnailStore {
     static let shared = ThumbnailStore()
     let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Cards-v1")
     private var writes = 0
-    func render(_ input: PageThumbnail.Input, cache: SlideImageCache) -> Data? {
+    func render(_ input: PageThumbnail.Input, cache: SlideImageCache, cachedOnly: Bool) -> Data? {
         guard !Task.isCancelled else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -76,7 +77,7 @@ private actor ThumbnailStore {
         key.append(contentsOf: "\(input.canvas.width):\(input.canvas.height):\(hashes.joined())".utf8)
         let url = root.appendingPathComponent(LargeMedia.digest(key))
         if let cached = try? Data(contentsOf: url), cached.starts(with: [137,80,78,71]) { return cached }
-        guard !Task.isCancelled,
+        guard !cachedOnly, !Task.isCancelled,
               let bytes = ClassroomExport.image(input.slide, images: input.images, canvas: input.canvas,
                                                 longEdge: 384, cache: cache) else { return nil }
         let fm = FileManager.default

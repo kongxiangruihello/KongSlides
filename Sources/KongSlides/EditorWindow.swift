@@ -53,7 +53,19 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         window?.isDocumentEdited = session.isEdited
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { session.confirmReplacement() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let identity = session.identity
+        return session.confirmReplacement {
+            Task { @MainActor [weak self, weak sender] in
+                guard let self, let sender, session.identity == identity else { return }
+                await session.requestSave(asCopy: false, in: sender)
+                // Preserve changes made while a large document was being written.
+                guard session.identity == identity, !session.isEdited, !session.opening,
+                      !session.saving, sender.isVisible else { return }
+                sender.performClose(nil)
+            }
+        }
+    }
 
     func windowWillClose(_ notification: Notification) { session.resetAfterClose() }
 

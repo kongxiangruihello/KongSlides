@@ -271,7 +271,7 @@ extension PowerPoint {
                            let format = SlideMovie.Format(rawValue: (link.path as NSString).pathExtension.lowercased()),
                            let bytes = try archive.recover({
                                try archive.movie(link.path)
-                           } , fallback: nil, report: { error in
+                           }, fallback: nil, report: { error in
                                note(.image, "第 \(index + 1) 页视频 \(label)：\(error.localizedDescription)")
                            }), !bytes.isEmpty {
                             object.movie = SlideMovie(format: format, bytes: bytes)
@@ -410,13 +410,25 @@ private enum OfficeNamespace {
     ]
 }
 
+struct ImportAllowance {
+    private var remaining = PowerPoint.maxNonVideoReadBytes
+    private var videoRemaining = 4 * SlideMovie.maxBytes
+
+    func available(maximum: Int, video: Bool) -> Int {
+        min(maximum, video ? videoRemaining : remaining)
+    }
+
+    mutating func consume(_ bytes: Int, video: Bool) {
+        if video { videoRemaining -= bytes } else { remaining -= bytes }
+    }
+}
+
 private final class PresentationArchive {
     let url: URL
     private var layouts: [String: PowerPointLayout] = [:]
     private var inheritedParts: [String: XMLElement] = [:]
     private var inheritedRelationships: [String: PartRelationships] = [:]
-    private var remaining = PowerPoint.maxNonVideoReadBytes
-    private var videoRemaining = 4 * SlideMovie.maxBytes
+    private var allowance = ImportAllowance()
     private var movies: [String: Data] = [:]
 
     func movie(_ path: String) throws -> Data? {
@@ -551,13 +563,13 @@ private final class PresentationArchive {
     }
 
     func part(_ path: String, maximum: Int, optional: Bool = false, video: Bool = false) throws -> Data? {
-        let budget = min(maximum, video ? videoRemaining : remaining)
+        let budget = allowance.available(maximum: maximum, video: video)
         func limitError() -> PowerPointReadError {
             let scope = budget < maximum ? (video ? "视频累计 4 GB" : "非视频累计 1.5 GB") : "单项 \(maximum / 1_048_576) MB"
             return .limit("\(path)（\(scope)，本次可读 \(budget) 字节）")
         }
         func consume(_ bytes: Int) {
-            if video { videoRemaining -= bytes } else { remaining -= bytes }
+            allowance.consume(bytes, video: video)
         }
         try Task.checkCancellation()
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "*?[]\\:#"))

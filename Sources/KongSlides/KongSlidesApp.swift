@@ -217,6 +217,7 @@ struct EditorView: View {
         }
         .onDisappear {
             previewPlayback.stop()
+            presenter.stop()
             imageCache.clear()
             importTask?.cancel()
             recoveryPending?.cancel()
@@ -1882,7 +1883,7 @@ struct EditorView: View {
     }
 
     private func sectionRange(_ id: UUID) -> Range<Int>? {
-        guard let position = deck.slides.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let position = directory.position(id, in: deck.slides) else { return nil }
         let section = deck.slides[position].section
         var first = position
         var last = position + 1
@@ -2743,7 +2744,7 @@ struct EditorView: View {
         "移到第 \(positionForRow(id)) 页\(pageDropAfter ? "之后" : "之前")"
     }
 
-    private func positionForRow(_ id: UUID) -> Int { (deck.slides.firstIndex(where: { $0.id == id }) ?? 0) + 1 }
+    private func positionForRow(_ id: UUID) -> Int { (directory.position(id, in: deck.slides) ?? 0) + 1 }
 
     private func sectionCount(_ id: UUID) -> String {
         sectionRange(id).map { "\($0.count) 页" } ?? ""
