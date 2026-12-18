@@ -951,7 +951,10 @@ struct EditorView: View {
                 Button("删除所选 \(pages.count) 页", role: .destructive) { pendingDeletion = pages }
                 Divider()
             }
-            let makeBackup = pages.contains { id in deck.slides.first { $0.id == id }?.isBackup == false }
+            let makeBackup = pages.contains { id in
+                guard let offset = directory.position(id, in: deck.slides) else { return false }
+                return !deck.slides[offset].isBackup
+            }
             Button(makeBackup ? "设为备用页" : "设为正片") { setBackup(makeBackup, for: pages) }
             Button("复制此页") { duplicateSlides([row.id]) }
             Button("上移一页") { moveSlide(row.id, delta: -1) }.disabled(row.id == deck.slides.first?.id)
@@ -2582,12 +2585,7 @@ struct EditorView: View {
         catch { linkedError = error.localizedDescription }
     }
 
-    private var chapterStarts: [Slide] {
-        deck.slides.enumerated().compactMap { index, page in
-            guard !page.section.isEmpty, index == 0 || deck.slides[index - 1].section != page.section else { return nil }
-            return page
-        }
-    }
+    private var chapterStarts: [Slide] { directory.chapterStarts(in: deck.slides) }
 
     private func movePages(_ ids: Set<UUID>, to chapter: UUID) {
         guard !ids.contains(chapter), let range = sectionRange(chapter) else { return }
@@ -2830,11 +2828,15 @@ struct EditorView: View {
             ScrollView(.vertical) {
                 LazyVStack(spacing: 8) {
                     ForEach(visibleSlides) { row in
-                        slideRow(row).id(row.id).background {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: SidebarRowPositions.self,
-                                                       value: [row.id: geometry.frame(in: .named("sidebar-viewport")).minY])
-                            }.allowsHitTesting(false)
+                        DeferredSidebarRow {
+                            slideRow(row).background {
+                                if !finding && !chapterStarts.isEmpty {
+                                    GeometryReader { geometry in
+                                        Color.clear.preference(key: SidebarRowPositions.self,
+                                            value: [row.id: geometry.frame(in: .named("sidebar-viewport")).minY])
+                                    }.allowsHitTesting(false)
+                                }
+                            }
                         }
                     }
                     if canReorderRows, let last = deck.slides.last {
@@ -2984,6 +2986,13 @@ private struct SidebarCardPosition: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         cards.register(view, for: id)
     }
+}
+
+// ScrollViewReader can inspect every child identity on a distant jump.
+// Keep each ForEach element a single view and build its card only on demand.
+private struct DeferredSidebarRow<Content: View>: View {
+    let content: () -> Content
+    var body: some View { content() }
 }
 
 private struct SidebarRowPositions: PreferenceKey {
