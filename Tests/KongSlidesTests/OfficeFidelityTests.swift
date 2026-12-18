@@ -26,6 +26,27 @@ final class OfficeFidelityTests: XCTestCase {
         XCTAssertEqual(zip.terminationStatus, 0)
     }
 
+    func testRepeatedMasterDecorationsKeepDistinctIdentities() throws {
+        let root = try workingDirectory()
+        let url = root.appendingPathComponent("重复母版.pptx")
+        let pages = (1...100).map { Slide.titleSlide("课件 \($0)", subtitle: "课堂") }
+        try PowerPoint.write(Deck(slides: pages), to: url)
+        let path = "ppt/slideMasters/slideMaster1.xml"
+        let zip = try XCTUnwrap(PowerPointZipIndex(url: url))
+        let original = String(decoding: try XCTUnwrap(zip.part(path, maximum: 1 << 20, optional: false)), as: UTF8.self)
+        let banner = """
+        <p:sp><p:nvSpPr><p:cNvPr id="42" name="页眉"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="8000000" cy="120000"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="004488"/></a:solidFill></p:spPr></p:sp>
+        """
+        let xml = original.replacingOccurrences(of: "</p:spTree>", with: banner + "</p:spTree>")
+        try replace([path: Data(xml.utf8)], in: url)
+        let deck = try PowerPoint.read(url, prepareImage: { $0 }).deck
+        let bars = deck.slides.compactMap { $0.objects.first { $0.decorationSource == .master && $0.sourceShapeID == "42" } }
+        XCTAssertEqual(Set(bars.map(\.id)).count, 100)
+        XCTAssertTrue(bars.allSatisfy { $0.color == "004488" })
+    }
+
     func testChartDiagramAndTimingSurviveTitleEdit() throws {
         let root = try workingDirectory()
         let url = root.appendingPathComponent("课件.pptx")

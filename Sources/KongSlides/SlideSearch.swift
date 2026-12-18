@@ -126,6 +126,17 @@ final class SlideDirectory {
         return results
     }
 
+    func findTarget(in matches: [Slide], current: UUID, direction: Int) -> UUID? {
+        // If the user has browsed to a nonmatching neighbour, continue from there.
+        if direction != 0, let here = positions[current], !matches.contains(where: { $0.id == current }) {
+            if direction < 0 {
+                return matches.last(where: { (positions[$0.id] ?? here) < here })?.id ?? matches.last?.id
+            }
+            return matches.first(where: { (positions[$0.id] ?? here) > here })?.id ?? matches.first?.id
+        }
+        return FindPage.target(in: matches, current: current, direction: direction)
+    }
+
     func hit(_ slide: Slide, search: String) -> SlideSearchHit? {
         guard !search.isEmpty else { return nil }
         return query == search ? hits[slide.id] : SlideSearchHit.first(on: slide, query: search)

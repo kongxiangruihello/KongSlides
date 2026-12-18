@@ -75,6 +75,14 @@ extension PowerPoint {
             fontChecks[name] = available
             return !available
         }
+        // Keep inherited nodes alive for the duration of this import. Cache only
+        // static shapes from a known layout, never slide content or dynamic fields.
+        struct DecorationKey: Hashable {
+            let layout: String
+            let source: String
+            let node: ObjectIdentifier
+        }
+        var decorations: [DecorationKey: (node: XMLElement, objects: [SlideObject])] = [:]
         var readableSlides = 0
         func readSlide(_ index: Int, _ slideID: XMLElement) throws {
             try Task.checkCancellation()
@@ -192,7 +200,8 @@ extension PowerPoint {
             layers.append((objects, links, nil))
 
             let inheritedFooter = [context.layout, context.master].compactMap { $0?.child("hf")?.value("ftr") }.first
-            let hasSlideFooter = objects.elementChildren.contains { $0.placeholderType == "ftr" }
+            let pagePlaceholders = Set(objects.elementChildren.compactMap(\.placeholderType))
+            let hasSlideFooter = pagePlaceholders.contains("ftr")
             let layoutFooter = context.layout?.child("cSld")?.child("spTree")?
                 .elementChildren.first { $0.placeholderType == "ftr" }
             var importedObjects: [(element: XMLElement, coordinates: PowerPointGroup, layer: Layer, group: UUID?)] = []
@@ -205,18 +214,49 @@ extension PowerPoint {
             for (element, coordinates, layer, group) in importedObjects {
                 let prefix = layer.source?.rawValue ?? "slide"
                 func scopedID(_ raw: String?) -> String? { raw.map { prefix + ":" + $0 } }
-                let isInheritedFooter = layer.source != nil && element.placeholderType == "ftr"
-                if layer.source != nil, element.placeholder != nil {
-                    let type = element.placeholderType ?? ""
+                let inheritedType = layer.source == nil ? nil : element.placeholderType
+                let isInheritedFooter = inheritedType == "ftr"
+                if let type = inheritedType {
                     if ["sldNum","dt"].contains(type) {
                         let enabled = [context.layout, context.master].compactMap { $0?.child("hf")?.value(type) }.first
-                        let onPage = objects.elementChildren.contains { $0.placeholderType == type }
+                        let onPage = pagePlaceholders.contains(type)
                         let onLayout = context.layout?.child("cSld")?.child("spTree")?.elementChildren.contains { $0.placeholderType == type } == true
                         guard !onPage, layer.source == .layout || !onLayout,
                               ["1","true"].contains(enabled ?? "") || (layer.source == .layout && enabled == nil && element.child("txBody")?.children(named: "p").contains(where: { $0.child("fld") != nil }) == true) else { continue }
                     } else {
                         guard isInheritedFooter, !hasSlideFooter, ["1", "true"].contains(inheritedFooter ?? ""),
                               layer.source == .layout || layoutFooter == nil else { continue }
+                    }
+                }
+                var reusable: DecorationKey?
+                if layer.source != nil, inheritedType == nil, context.slideMapping == nil,
+                   let layout = context.layoutPath, element.localName == "pic" || element.localName == "sp" {
+                    let key = DecorationKey(layout: layout, source: prefix, node: ObjectIdentifier(element))
+                    if let cached = decorations[key] {
+                        for var copy in cached.objects {
+                            copy.id = UUID()
+                            copy.groupID = group
+                            if copy.kind == .rectangle, let id = scopedID(copy.sourceShapeID),
+                               element.child("spPr")?.child("prstGeom")?.value("prst") == "rect" {
+                                shapesBySourceID[id] = copy.id
+                            }
+                            slide.objects.append(copy)
+                        }
+                        continue
+                    }
+                    reusable = key
+                }
+                let priorCount = slide.objects.count
+                let priorIssues = diagnostics.count
+                defer {
+                    if let key = reusable, decorations.count < 4096, diagnostics.count == priorIssues,
+                       slide.objects.count > priorCount {
+                        let added = slide.objects[priorCount...]
+                        if added.allSatisfy({ $0.connector == nil && $0.movie == nil }),
+                           element.child("spPr")?.child("xfrm")?.child("off") != nil,
+                           element.child("spPr")?.child("xfrm")?.child("ext") != nil {
+                            decorations[key] = (element, Array(added))
+                        }
                     }
                 }
                 func append(_ object: SlideObject) {
@@ -425,7 +465,8 @@ extension PowerPoint {
                 let textBody = isInheritedFooter && localBody?.plainText.isEmpty != false
                     ? ancestry.dropFirst().compactMap { $0.child("txBody") }.first(where: { !$0.plainText.isEmpty })
                     : localBody
-                var text = textBody?.text(softBreak: "\u{2028}") ?? ""
+                let authoredText = textBody?.text(softBreak: "\u{2028}") ?? ""
+                var text = authoredText
                 if element.placeholderType == "sldNum" {
                     text = String(index + Int(min(1_000_000, max(0, root.number("firstSlideNum") ?? 1))))
                 }
@@ -471,7 +512,7 @@ extension PowerPoint {
                     object.bold = imported.bold
                     object.color = imported.color
                     object.textLayout = imported.layout
-                    if text == textBody.text(softBreak: "\u{2028}"), let first = imported.runs.first,
+                    if text == authoredText, let first = imported.runs.first,
                        first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         object.textRuns = imported.runs
                     }
@@ -764,7 +805,8 @@ extension XMLElement {
     }
 
     func unqualifiedAttribute(_ name: String) -> XMLNode? {
-        attributes?.first { $0.name == name }
+        guard let attribute = attribute(forName: name), attribute.name == name else { return nil }
+        return attribute
     }
 
     func number(_ name: String) -> Double? {

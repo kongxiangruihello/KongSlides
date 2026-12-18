@@ -3,6 +3,26 @@ import XCTest
 @testable import KongSlides
 
 final class LargeDeckWorkflowTests: XCTestCase {
+    func testFindDoesNotFilterAdjacentPagesAndMovieCacheRestores() throws {
+        var pages = (1...100).map { Slide.titleSlide("第 \($0) 页", subtitle: "讲义") }
+        pages[4].speakerNotes = "孔子"
+        pages[20].speakerNotes = "孔子"
+        pages[70].speakerNotes = "孔子"
+        let directory = SlideDirectory()
+        let matches = directory.matching(pages, filter: .all, search: "孔子")
+        XCTAssertEqual(directory.findTarget(in: matches, current: pages[18].id, direction: 1), pages[20].id)
+        XCTAssertEqual(directory.findTarget(in: matches, current: pages[24].id, direction: -1), pages[20].id)
+        let poster = UUID()
+        let movie = SlideMovie(format: .mp4, bytes: Data(repeating: 3, count: 1024))
+        pages[20].objects.append(SlideObject(kind: .image, imageID: poster, movie: movie))
+        let deck = Deck(slides: pages, images: [poster: Data([1, 2, 3])])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DeckStorage(folder: root)
+        try store.write(deck, groupPages: true)
+        XCTAssertEqual(try store.load(), deck)
+    }
+
     func testGroupedCacheRoundTripAndCorruption() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
