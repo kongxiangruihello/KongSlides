@@ -98,7 +98,7 @@ struct DeckStorage {
                 try Task.checkCancellation()
                 referenced = []
                 let end = min(slides.count, start + 64)
-                pages.append(try store(encoder.encode(slides[start..<end])))
+                pages.append(try store(encoder.encode(Array(slides[start..<end]))))
                 assets.formUnion(referenced)
             }
         } else {
