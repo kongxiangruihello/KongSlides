@@ -1,0 +1,35 @@
+import Foundation
+import XCTest
+@testable import KongSlides
+
+final class SourcePresentationTests: XCTestCase {
+    func testSourceCopyAndTargetedEdit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("原稿.pptx")
+        let copy = root.appendingPathComponent("副本.pptx")
+        let deck = Deck(slides: [.titleSlide("孔子", subtitle: "经学"), .titleSlide("荀子", subtitle: "礼论")])
+        try PowerPoint.write(deck, to: source)
+        let bytes = try Data(contentsOf: source)
+        let opened = try PowerPoint.read(source, prepareImage: { $0 }).deck
+        let package = SourcePresentation(url: source, stamp: try XCTUnwrap(NativeDocumentStamp(at: source)), original: opened)
+        XCTAssertThrowsError(try package.write(opened, to: source))
+        XCTAssertEqual(try package.write(opened, to: copy), 0)
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        var changed = opened
+        changed.slides[0].objects[0].replaceText(with: "孔子与孟子")
+        XCTAssertEqual(try package.write(changed, to: copy), 1)
+        let after = try PowerPoint.read(copy, prepareImage: { $0 }).deck
+        XCTAssertEqual(after.slides[0].title, "孔子与孟子")
+        let input = try XCTUnwrap(PowerPointZipIndex(url: source))
+        let output = try XCTUnwrap(PowerPointZipIndex(url: copy))
+        for part in ["ppt/slides/slide2.xml", "ppt/presentation.xml", "ppt/slides/_rels/slide1.xml.rels"] {
+            XCTAssertEqual(try input.part(part, maximum: 1 << 20, optional: false),
+                           try output.part(part, maximum: 1 << 20, optional: false))
+        }
+        changed.slides.reverse()
+        XCTAssertThrowsError(try package.write(changed, to: copy))
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+}

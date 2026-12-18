@@ -115,12 +115,14 @@ extension PowerPoint {
                 context.master?.child("cSld")?.child("bg")
             let backgroundColor = background?.child("bgPr").flatMap { context.color($0) }
             var slide = Slide(background: backgroundColor ?? "FFFFFF")
+            slide.sourcePart = path
             if ["0", "false"].contains(xml.value("show") ?? "") { slide.hiddenInShow = true }
             if factor < 1 / 12_700.0 { note(.canvas, "源页面超过尺寸上限，已等比缩小。") }
             if background != nil && backgroundColor == nil {
                 note(.background, "本页使用了渐变、图片或主题背景，已改用白色。")
             }
             if let notes = links.values.first(where: { $0.type == "notesSlide" }) {
+                slide.notesPart = notes.path
                 slide.speakerNotes = try archive.recover({
                     let notesXML = try archive.xml(notes.path)
                     let shapes = notesXML.child("cSld")?.child("spTree")?.children(named: "sp") ?? []
@@ -165,6 +167,16 @@ extension PowerPoint {
                     var editable = object
                     editable.decorationSource = layer.source
                     editable.groupID = group
+                    editable.sourceShapeID = element.powerPointObjectID
+                    if group != nil {
+                        var parent = element.parent as? XMLElement
+                        var ids = [String]()
+                        while let node = parent, node.localName == "grpSp", ids.count < 32 {
+                            ids.insert(node.powerPointObjectID ?? "?", at: 0)
+                            parent = node.parent as? XMLElement
+                        }
+                        editable.sourceGroups = ids
+                    }
                     if editable.kind == .rectangle,
                        element.child("spPr")?.child("prstGeom")?.value("prst") == "rect",
                        let id = scopedID(element.powerPointObjectID) {

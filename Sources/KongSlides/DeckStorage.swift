@@ -151,7 +151,7 @@ struct DeckStorage {
 // Retain only the latest large PPTX. A cache miss or corrupt cache always falls back to import.
 enum LastImport {
     static let queue = DispatchQueue(label: "KongSlides.LastImport", qos: .utility)
-    private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v1")
+    private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v2")
     static func key(_ url: URL) -> String? {
         guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 512 * 1024 * 1024 else { return nil }
         guard let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .attributeModificationDateKey]),

@@ -224,7 +224,7 @@ enum PowerPoint {
         """
     }
 
-    private static func textBox(_ object: SlideObject, id: Int) -> String {
+    static func textBox(_ object: SlideObject, id: Int) -> String {
         let margin = object.textLayout?.insets ?? .init()
         return """
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Text \(id)"/>

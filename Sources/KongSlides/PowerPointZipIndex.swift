@@ -104,6 +104,15 @@ struct PowerPointZipIndex {
         return result
     }
 
+    var canPreserve: Bool {
+        !files.keys.contains { name in
+            let lower = name.lowercased()
+            return lower.contains("_xmlsignatures/") || lower.contains("vbaproject") ||
+                lower.contains("activex/") || lower.hasPrefix("/") || lower.contains("\\") ||
+                lower.split(separator: "/").contains("..")
+        }
+    }
+
     func supports(_ path: String) -> Bool {
         guard let entry = files[path] else { return true }
         return [0, 8].contains(entry.method)

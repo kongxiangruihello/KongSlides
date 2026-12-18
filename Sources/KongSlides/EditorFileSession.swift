@@ -80,6 +80,7 @@ final class EditorFileSession {
     @ObservationIgnored let undoManager = UndoManager()
     @ObservationIgnored var statusChanged: (() -> Void)?
     @ObservationIgnored private var savedDeck: Deck?
+    @ObservationIgnored private(set) var sourcePackage: SourcePresentation?
     @ObservationIgnored private var reader: Task<OpenedDeck, Error>?
     @ObservationIgnored private var operation: UUID?
     @ObservationIgnored private var savedStamp: NativeDocumentStamp?
@@ -285,9 +286,10 @@ final class EditorFileSession {
                 guard stamp == NativeDocumentStamp(at: url) else { throw NativeDocumentChanged.externalModification }
                 return OpenedDeck(deck: opened.deck, stamp: stamp)
             }
+            let sourceStamp = NativeDocumentStamp(at: url)
             let key = LastImport.key(url)
             if let key, let cached = LastImport.load(key), LastImport.key(url) == key {
-                return OpenedDeck(deck: cached)
+                return OpenedDeck(deck: cached, stamp: sourceStamp)
             }
             try Task.checkCancellation()
             var imagePreparation = 0.0
@@ -306,7 +308,8 @@ final class EditorFileSession {
                 guard LastImport.key(url) == key else { throw NativeDocumentChanged.externalModification }
                 LastImport.remember(imported.deck, key: key)
             }
-            return OpenedDeck(deck: imported.deck, imagePreparation: imagePreparation)
+            guard sourceStamp == NativeDocumentStamp(at: url) else { throw NativeDocumentChanged.externalModification }
+            return OpenedDeck(deck: imported.deck, stamp: sourceStamp, imagePreparation: imagePreparation)
         }
         reader = work
         Task {
@@ -383,7 +386,11 @@ final class EditorFileSession {
         sourceURL = source
         hasDocument = !isClosing
         screen = isClosing ? .home : .editor
-        savedStamp = stamp ?? url.flatMap { NativeDocumentStamp(at: $0) }
+        sourcePackage = nil
+        if let source, source.pathExtension.lowercased() == "pptx", let stamp {
+            sourcePackage = SourcePresentation(url: source, stamp: stamp, original: deck)
+        }
+        savedStamp = url.flatMap { stamp ?? NativeDocumentStamp(at: $0) }
         let preview = (url ?? source).flatMap { homeLibrary.previews[HomeLibrary.path($0)] }
         let remembered = url.flatMap { positions.page(for: $0) } ?? preview?.pageID
         let index = max(1, preview?.page ?? 1) - 1
@@ -451,7 +458,35 @@ final class EditorFileSession {
             destination = url
         }
         do {
+            if format == .powerPoint {
+                try sourcePackage?.validateDestination(destination)
+                let affected = document.deck.slides.enumerated().compactMap { i, slide -> String? in
+                    guard slide.importReport?.diagnostics.isEmpty == false else { return nil }
+                    return String(i + 1)
+                }
+                if !affected.isEmpty || sourcePackage != nil {
+                    let alert = NSAlert()
+                    alert.messageText = "导出前检查"
+                    let info = affected.isEmpty ? "" : "有导入提示的页面共 \(affected.count) 页，包括第 \(affected.prefix(8).joined(separator: "、")) 页。\n"
+                    alert.informativeText = info + (sourcePackage == nil
+                        ? "将按当前画面重建副本。未转换的图表、动画及母版关系可能丢失。"
+                        : "优先保留原始部件，包括备注、隐藏内容和外部链接。请确认副本适合分享。")
+                    alert.addButton(withTitle: "继续导出")
+                    alert.addButton(withTitle: "取消")
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                }
+            }
             try await writeRequestedSave(to: destination, format: format)
+        } catch let issue as SourcePresentation.Rebuild {
+            let alert = NSAlert()
+            alert.messageText = "无法完整保留原始部件"
+            alert.informativeText = issue.reason + " 按当前画面重建副本可能丢失动画、图表、母版和特殊格式。原件将保持不变。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "重建副本")
+            if alert.runModal() == .alertSecondButtonReturn {
+                do { try await writeRequestedSave(to: destination, format: .powerPoint, rebuild: true) }
+                catch { exportReceipt = .init(url: destination, success: false, report: [error.localizedDescription]) }
+            }
         } catch NativeDocumentChanged.externalModification where !asCopy {
             let alert = makeSaveConflictAlert()
             saveDialogOpen = true
@@ -484,17 +519,27 @@ final class EditorFileSession {
         }
     }
 
-    func writeRequestedSave(to destination: URL, format: DeckSaveFormat = .native) async throws {
+    func writeRequestedSave(to destination: URL, format: DeckSaveFormat = .native, rebuild: Bool = false) async throws {
         guard hasDocument, !saving, !saveDialogOpen else { throw CancellationError() }
         saving = true
         defer { saving = false }
         let snapshot = document
         if format == .powerPoint {
+            let package = sourcePackage
+            try package?.validateDestination(destination)
             let report = try await Task.detached(priority: .userInitiated) {
                 let scoped = destination.startAccessingSecurityScopedResource()
                 defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
-                try PowerPoint.write(snapshot.deck, to: destination)
-                return ClassroomExport.checkPowerPoint(snapshot.deck, at: destination)
+                var message = ""
+                if let package, !rebuild {
+                    let count = try package.write(snapshot.deck, to: destination)
+                    message = "保留源文件包，局部更新了 \(count) 页。"
+                } else {
+                    try PowerPoint.write(snapshot.deck, to: destination)
+                }
+                var audit = ClassroomExport.checkPowerPoint(snapshot.deck, at: destination)
+                audit.summary = message + audit.summary
+                return audit
             }.value
             exportReceipt = .init(url: destination, audit: report)
             self.error = nil

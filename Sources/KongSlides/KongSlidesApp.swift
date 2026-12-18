@@ -2557,7 +2557,12 @@ struct EditorView: View {
         let response = await withCheckedContinuation { continuation in
             panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
         }
-        return response == .OK ? panel.url : nil
+        if response == .OK, let destination = panel.url {
+            do { try session.sourcePackage?.validateDestination(destination) }
+            catch { linkedError = error.localizedDescription; return nil }
+            return destination
+        }
+        return nil
     }
 
     private func exportSelected(_ ids: Set<UUID>, format: ClassroomExportFormat) {

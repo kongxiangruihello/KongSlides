@@ -203,6 +203,10 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var objectName: String?
     var teacherOnly: Bool?
     var isCourseFooter: Bool?
+    var sourceShapeID: String?
+    var sourceGroups: [String]?
+    var presetShape: String?
+    var sourcePreview: Bool?
 
     var isLocked: Bool { locked == true }
 
@@ -289,6 +293,8 @@ struct Slide: Codable, Identifiable, Equatable {
     var teacherOnly: Bool?
     var originalPDFPage: RestorablePDFPage?
     var courseFooterHidden: Bool?
+    var sourcePart: String?
+    var notesPart: String?
 
     var isBackup: Bool { hiddenInShow == true }
 
