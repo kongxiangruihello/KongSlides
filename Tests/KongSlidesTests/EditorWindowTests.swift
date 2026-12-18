@@ -3,6 +3,49 @@ import XCTest
 @testable import KongSlides
 
 final class EditorWindowTests: XCTestCase {
+    @MainActor
+    func testLargeDeckFindInHostedEditor() async throws {
+        _ = NSApplication.shared
+        let controller = EditorWindow()
+        let editor = controller.session
+        let window = try XCTUnwrap(controller.window)
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        var pages = (1...2300).map { Slide.titleSlide("第 \($0) 页", subtitle: "共同关键词") }
+        pages[2299].speakerNotes = "末页独有"
+        pages[1].section = "章标题"
+        XCTAssertTrue(editor.replace(with: Deck(slides: pages)))
+        controller.showEditor()
+        try await Task.sleep(for: .milliseconds(350))
+        editor.findRequest = UUID()
+        try await Task.sleep(for: .milliseconds(300))
+        func waitForPage(_ n: Int) async throws {
+            for _ in 0..<150 {
+                if editor.activePageID == pages[n - 1].id { break }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(editor.activePageID, pages[n - 1].id)
+        }
+        editor.findText = "末页独有"
+        try await waitForPage(2300)
+        editor.findText = "共同关键词"
+        try await Task.sleep(for: .milliseconds(700))
+        editor.findDirection = 1
+        editor.findRequest = UUID()
+        try await waitForPage(1)
+        editor.findText = "无匹配项"
+        try await Task.sleep(for: .milliseconds(300))
+        editor.findText = "立即取消的搜索"
+        editor.findText = "章标题"
+        try await waitForPage(2)
+        editor.findText = ""
+        try await Task.sleep(for: .milliseconds(300))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.document.deck.slides.count, 2300)
+        XCTAssertFalse(editor.isEdited)
+    }
+
+
     func testPanelDragKeepsCanvasSpaceAndCollapsingInspectorDoesNotChangeStoredWidths() {
         let regular = EditorPanelWidths(windowWidth: 1280, preferredLeft: 206, preferredRight: 230)
         XCTAssertEqual(regular.width(.left, translation: 80), 286)

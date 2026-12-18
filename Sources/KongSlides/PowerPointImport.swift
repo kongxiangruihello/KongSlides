@@ -625,10 +625,13 @@ private final class PresentationArchive {
     }
 
     func xml(_ path: String) throws -> XMLElement {
-        guard let data = try part(path, maximum: 4 * 1024 * 1024),
-              let root = try xmlDocument(data, path: path).rootElement()?.copy() as? XMLElement else {
+        guard let data = try part(path, maximum: 4 * 1024 * 1024) else {
             throw PowerPointReadError.invalidPart(path)
         }
+        let document = try xmlDocument(data, path: path)
+        guard let root = document.rootElement() else { throw PowerPointReadError.invalidPart(path) }
+        // Transfer the root out of the temporary document without cloning every node.
+        root.detach()
         return root
     }
 

@@ -3,6 +3,24 @@ import XCTest
 @testable import KongSlides
 
 final class LargeDeckWorkflowTests: XCTestCase {
+    func testGroupedCacheRoundTripAndCorruption() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = (1...2300).map { Slide.titleSlide("第 \($0) 页", subtitle: "课件") }
+        let deck = Deck(slides: pages)
+        let store = DeckStorage(folder: root)
+        try store.write(deck, groupPages: true)
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertEqual(files.count, 36 + 3)
+        let start = OpenTiming.now
+        let restored = try store.load()
+        print("2300-page cache load seconds", OpenTiming.now - start)
+        XCTAssertEqual(restored, deck)
+        let hash = try XCTUnwrap(files.first { $0 != "current" })
+        try Data([0]).write(to: root.appendingPathComponent(hash), options: .atomic)
+        XCTAssertThrowsError(try store.load())
+    }
+
     func testWholeDeckFindCyclesThroughMatchingPagesAndCitations() {
         var slides = (1...2300).map { Slide.titleSlide("第 " + String($0), subtitle: "") }
         slides[1].speakerNotes = "孔子与孔子弟子"

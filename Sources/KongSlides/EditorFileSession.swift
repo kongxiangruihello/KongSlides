@@ -22,6 +22,7 @@ private struct OpenedDeck {
     let deck: Deck
     var stamp: NativeDocumentStamp? = nil
     var imagePreparation = 0.0
+    var cacheHit = false
 }
 
 private enum NativeDocumentChanged: LocalizedError {
@@ -63,6 +64,7 @@ final class EditorFileSession {
     private(set) var progress = ImportProgress()
     var error: String?
     var exportReceipt: ExportReceipt?
+    var findText = ""
     var findRequest = UUID()
     var findDirection = 0
     var pageJumpRequest = UUID()
@@ -291,7 +293,7 @@ final class EditorFileSession {
             let sourceStamp = NativeDocumentStamp(at: url)
             let key = LastImport.key(url)
             if let key, let cached = LastImport.load(key), LastImport.key(url) == key {
-                return OpenedDeck(deck: cached, stamp: sourceStamp)
+                return OpenedDeck(deck: cached, stamp: sourceStamp, cacheHit: true)
             }
             try Task.checkCancellation()
             var imagePreparation = 0.0
@@ -326,7 +328,8 @@ final class EditorFileSession {
                 openTiming = OpenTiming(fileName: url.lastPathComponent, pageCount: opened.deck.slides.count,
                                         requestedAt: requestedAt,
                                         readAndConvert: max(0, loadedAt - requestedAt - opened.imagePreparation),
-                                        imagePreparation: opened.imagePreparation, uiInstalledAt: OpenTiming.now)
+                                        imagePreparation: opened.imagePreparation, uiInstalledAt: OpenTiming.now,
+                                        cacheHit: opened.cacheHit)
                 NSDocumentController.shared.noteNewRecentDocumentURL(url)
                 refreshRecent()
                 updateLibrary { $0.noteOpened(url) }
@@ -382,6 +385,7 @@ final class EditorFileSession {
         workSummary = nil
         _ = workplaceIndex.position(nil, in: [])
         undoManager.removeAllActions()
+        findText = ""
         document = SlidesDocument(deck: deck)
         exportReceipt = nil
         fileURL = url
