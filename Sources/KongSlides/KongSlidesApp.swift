@@ -250,6 +250,7 @@ struct EditorView: View {
             return true
         }
         .onChange(of: session.findRequest) {
+            guard session.screen == .editor else { return }
             if finding && session.findDirection != 0 { moveFind(session.findDirection) }
             else { openFind() }
         }
@@ -299,13 +300,19 @@ struct EditorView: View {
         .sheet(isPresented: $pageJumpSheet, onDismiss: applyPageJump) {
             PageJumpView(currentPage: index + 1, pageCount: deck.slides.count) { pendingJump = $0 }
         }
-        .onChange(of: session.homeAction) { _, request in
+        .onChange(of: session.homeAction, initial: true) { _, request in
             guard session.identity == documentIdentity, let request else { return }
             session.homeAction = nil
             switch request.action {
             case .preflight: runPreflight()
             case .rehearsal: startRehearsal()
             case .classroomPackage: exportClassroomPackage()
+            case .presentCurrent:
+                Task { @MainActor in
+                    await Task.yield()
+                    guard session.identity == documentIdentity, session.screen == .editor else { return }
+                    startClassroomShow(fromCurrent: true)
+                }
             }
         }
         .sheet(isPresented: $notesFocus, onDismiss: { selectPages([slide.id]) }) {
@@ -2473,9 +2480,9 @@ struct EditorView: View {
         }
     }
 
-    private func startClassroomShow(_ show: ClassroomShow? = nil) {
+    private func startClassroomShow(_ show: ClassroomShow? = nil, fromCurrent: Bool = false) {
         let sourceID = documentIdentity
-        let resume = deck.classroomReview?.resumePage
+        let resume = fromCurrent ? session.activePageID : deck.classroomReview?.resumePage
         let start = resume.flatMap { page in deck.slides.firstIndex { $0.id == page } } ?? index
         previewPlayback.stop()
         if !presenter.start(deck: deck, at: start, show: show, onReview: { review in

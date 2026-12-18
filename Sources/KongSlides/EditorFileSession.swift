@@ -69,7 +69,7 @@ final class EditorFileSession {
     var findDirection = 0
     var pageJumpRequest = UUID()
     var pasteRequest = UUID()
-    enum HomeAction { case preflight, rehearsal, classroomPackage }
+    enum HomeAction { case preflight, rehearsal, classroomPackage, presentCurrent }
     struct HomeActionRequest: Equatable {
         let id = UUID()
         let action: HomeAction
@@ -263,7 +263,7 @@ final class EditorFileSession {
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
-    func open(_ url: URL, discardEditsToReload: Bool = false) {
+    func open(_ url: URL, discardEditsToReload: Bool = false, presentAfterOpening: Bool = false) {
         guard !saving, !saveDialogOpen else { return }
         guard url.isFileURL, ["kongslides", "pptx", "ppt"].contains(url.pathExtension.lowercased()) else { return }
         if !discardEditsToReload, let currentDocumentURL,
@@ -271,6 +271,7 @@ final class EditorFileSession {
             cancelOpening()
             continueEditing()
             updateLibrary { $0.noteOpened(url) }
+            if presentAfterOpening { requestHomeAction(.presentCurrent) }
             return
         }
         cancelOpening()
@@ -334,6 +335,7 @@ final class EditorFileSession {
                 refreshRecent()
                 updateLibrary { $0.noteOpened(url) }
                 recordWorkplace(url, renderThumbnail: true)
+                if presentAfterOpening { requestHomeAction(.presentCurrent) }
             } catch {
                 guard operation == request, !work.isCancelled else { return }
                 self.error = "无法打开「\(url.lastPathComponent)」。\n\(error.localizedDescription)"
@@ -386,6 +388,7 @@ final class EditorFileSession {
         _ = workplaceIndex.position(nil, in: [])
         undoManager.removeAllActions()
         findText = ""
+        homeAction = nil
         document = SlidesDocument(deck: deck)
         exportReceipt = nil
         fileURL = url
