@@ -25,7 +25,12 @@ struct SlideSearchHit {
                 }
             }
         }
-        return hit(slide.speakerNotes, field: "讲稿")
+        if let notes = hit(slide.speakerNotes, field: "讲稿") { return notes }
+        if let citation = slide.citation {
+            return hit(citation.reference, field: "出处") ?? hit(citation.quotation, field: "原文")
+                ?? hit(citation.commentary, field: "注释")
+        }
+        return nil
     }
 }
 
@@ -72,6 +77,9 @@ final class SlideDirectory {
                 for slide in slides {
                     if fields[slide.id] == nil {
                         var values = [slide.title, slide.section, slide.speakerNotes]
+                        if let citation = slide.citation {
+                            values += [citation.reference, citation.quotation, citation.commentary]
+                        }
                         for object in slide.objects {
                             if object.kind == .text { values.append(object.text) }
                             if let table = object.table { values.append(contentsOf: table.cells.map(\.text)) }
@@ -93,5 +101,14 @@ final class SlideDirectory {
     func hit(_ slide: Slide, search: String) -> SlideSearchHit? {
         guard !search.isEmpty else { return nil }
         return query == search ? hits[slide.id] : SlideSearchHit.first(on: slide, query: search)
+    }
+}
+
+enum FindPage {
+    static func target(in matches: [Slide], current: UUID, direction: Int) -> UUID? {
+        guard let index = matches.firstIndex(where: { $0.id == current }) else {
+            return direction < 0 ? matches.last?.id : matches.first?.id
+        }
+        return matches[(index + direction + matches.count) % matches.count].id
     }
 }

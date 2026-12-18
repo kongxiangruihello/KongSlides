@@ -81,6 +81,13 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         session.chooseFile()
     }
 
+    @objc private func findInSlides(_ sender: NSMenuItem) {
+        guard session.screen == .editor, window?.isKeyWindow == true,
+              window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        session.findDirection = sender.tag
+        session.findRequest = UUID()
+    }
+
     @objc private func jumpToPage(_ sender: Any?) {
         showEditor()
         guard session.hasDocument else { return }
@@ -204,6 +211,13 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         item(edit, "复制", #selector(NSText.copy(_:)), "c")
         item(edit, "粘贴", #selector(paste(_:)), "v", target: self)
         item(edit, "全选", #selector(NSText.selectAll(_:)), "a")
+
+        edit.addItem(.separator())
+        item(edit, "查找整个课件…", #selector(findInSlides(_:)), "f", target: self)
+        item(edit, "查找下一页", #selector(findInSlides(_:)), "g", target: self)
+        edit.items.last?.tag = 1
+        item(edit, "查找上一页", #selector(findInSlides(_:)), "g", target: self, modifiers: [.command, .shift])
+        edit.items.last?.tag = -1
 
         let navigation = addMenu("导航")
         item(navigation, "返回首页", #selector(showHome(_:)), "1", target: self,
