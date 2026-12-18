@@ -174,7 +174,7 @@ enum LastImport {
     static let queue = DispatchQueue(label: "KongSlides.LastImport", qos: .utility)
     private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v2")
     static func key(_ url: URL) -> String? {
-        guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 1536 * 1024 * 1024 else { return nil }
+        guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 6 * 1024 * 1024 * 1024 else { return nil }
         guard let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .attributeModificationDateKey]),
               let changed = values.attributeModificationDate else { return nil }
         return LargeMedia.digest(Data("\(url.path)|\(stamp.inode)|\(stamp.modified.timeIntervalSince1970)|\(stamp.size)|\(changed.timeIntervalSince1970)".utf8))
@@ -185,13 +185,17 @@ enum LastImport {
         return queue.sync { try? DeckStorage(folder: folder).load() }
     }
     static func remember(_ deck: Deck, key: String) {
-        let imageBytes = deck.images.values.reduce(0) { $0 + $1.count }
-        guard deck.slides.count >= 100, imageBytes <= 1024 * 1024 * 1024,
-              !deck.slides.contains(where: { $0.objects.contains(where: { $0.movie != nil }) }) else { return }
+        guard deck.slides.count >= 100 else { return }
         queue.async {
             let fm = FileManager.default
-            if let space = try? fm.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber,
-               space.int64Value < Int64(imageBytes) + 2_147_483_648 { return }
+            // Media is stored as content-addressed blobs, outside the page JSON.
+            var bytes = deck.images.values.reduce(0) { $0 + $1.count }
+            for page in deck.slides {
+                for object in page.objects { bytes += object.movie?.bytes.count ?? 0 }
+                guard bytes <= 2 * 1024 * 1024 * 1024 else { return }
+            }
+            guard let space = try? fm.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber,
+                  space.int64Value >= Int64(bytes) + 2_147_483_648 else { return }
             try? fm.removeItem(at: root)
             let folder = root.appendingPathComponent(key)
             try? DeckStorage(folder: folder).write(deck, groupPages: true)

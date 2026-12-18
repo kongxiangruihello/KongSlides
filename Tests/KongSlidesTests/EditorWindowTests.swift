@@ -13,6 +13,8 @@ final class EditorWindowTests: XCTestCase {
         var pages = (1...2300).map { Slide.titleSlide("第 \($0) 页", subtitle: "共同关键词") }
         pages[2299].speakerNotes = "末页独有"
         pages[1].section = "章标题"
+        pages[1931].speakerNotes = "第十二讲"
+        pages[1932].speakerNotes = "第十二讲"
         XCTAssertTrue(editor.replace(with: Deck(slides: pages)))
         let start = OpenTiming.now
         controller.showEditor()
@@ -29,6 +31,22 @@ final class EditorWindowTests: XCTestCase {
             print("2300-window reached", n, OpenTiming.now - start)
             XCTAssertEqual(editor.activePageID, pages[n - 1].id)
         }
+        editor.findText = "第十二讲"
+        try await waitForPage(1932)
+        func visibleCards(_ view: NSView) -> Set<String> {
+            var names = Set<String>()
+            if let name = view.identifier?.rawValue, name.hasPrefix("sidebar-card-"),
+               !view.visibleRect.isEmpty { names.insert(name) }
+            for child in view.subviews { names.formUnion(visibleCards(child)) }
+            return names
+        }
+        let content = try XCTUnwrap(window.contentView)
+        let expected = Set([1931, 1932, 1933].map { "sidebar-card-" + pages[$0 - 1].id.uuidString })
+        for _ in 0..<80 {
+            if expected.isSubset(of: visibleCards(content)) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(expected.isSubset(of: visibleCards(content)), "定位到第1932页时应保留未命中的前一页")
         editor.findText = "末页独有"
         try await waitForPage(2300)
         editor.findText = "共同关键词"

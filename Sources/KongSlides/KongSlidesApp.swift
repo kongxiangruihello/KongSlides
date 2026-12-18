@@ -209,6 +209,11 @@ struct EditorView: View {
             Divider()
             if finding {
                 documentFindBar
+                if let hit = directory.hit(slide, search: search) {
+                    (Text("第 \(index + 1) 页 · " + hit.field + "　" + hit.before)
+                        + Text(hit.match).bold().foregroundColor(.accentColor) + Text(hit.after))
+                        .font(.callout).lineLimit(1).padding(.bottom, 6)
+                }
                 Divider()
             }
             editorPanels
@@ -745,6 +750,7 @@ struct EditorView: View {
 
     private func openFind() {
         if !finding {
+            pageToReveal = slide.id
             findInput = search
             savedFilter = slideFilter
             slideFilter = .all
@@ -757,8 +763,8 @@ struct EditorView: View {
         findFocused = false
         finding = false
         findPending = false
+        slideFilter = search.isEmpty && savedFilter.includes(slide) ? savedFilter : .all
         search = ""
-        slideFilter = savedFilter.includes(slide) ? savedFilter : .all
         pageToReveal = slide.id
     }
 
@@ -766,13 +772,13 @@ struct EditorView: View {
         let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, term == search else { return }
         let matches = directory.matching(deck.slides, filter: .all, search: term)
-        guard let target = FindPage.target(in: matches, current: slide.id, direction: direction) else { return }
+        guard let target = directory.findTarget(in: matches, current: slide.id, direction: direction) else { return }
         activatePages(SidebarPageSelection(current: target, selected: [target], anchor: target),
                       reveal: true, keepFindFocus: findFocused)
     }
 
     private var documentFindBar: some View {
-        let matches = search.isEmpty ? [] : filteredSlides
+        let matches = search.isEmpty ? [] : directory.matching(deck.slides, filter: .all, search: search)
         let position = matches.firstIndex { $0.id == slide.id }
         return HStack(spacing: 13) {
             Button(action: closeFind) {
@@ -816,7 +822,8 @@ struct EditorView: View {
             .font(.system(size: 18)).padding(.horizontal, 14).frame(height: 40)
             .background(Color(nsColor: .textBackgroundColor), in: Capsule())
             .overlay(Capsule().strokeBorder(findFocused ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: findFocused ? 2.5 : 1))
-            Text(findPending ? "查找中…" : search.isEmpty ? "" : matches.isEmpty ? "未找到" : "\((position ?? -1) + 1) / \(matches.count) 页")
+            Text(findPending ? "查找中…" : search.isEmpty ? "" : matches.isEmpty ? "未找到" :
+                 position.map { "匹配 \($0 + 1) / \(matches.count)" } ?? "共 \(matches.count) 页匹配")
                 .monospacedDigit().foregroundStyle(.secondary).fixedSize()
             HStack(spacing: 12) {
                 Button { moveFind(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 32) }
@@ -836,11 +843,12 @@ struct EditorView: View {
     }
 
     private var filteredSlides: [Slide] {
-        directory.matching(deck.slides, filter: slideFilter, search: search)
+        // Find navigates the complete document. Only the explicit filter narrows the sidebar.
+        directory.matching(deck.slides, filter: slideFilter, search: "")
     }
 
     private var visibleSlides: [Slide] {
-        guard search.isEmpty, slideFilter == .all, !collapsedSections.isEmpty else { return filteredSlides }
+        guard !finding, slideFilter == .all, !collapsedSections.isEmpty else { return filteredSlides }
         var sectionStart: Slide?
         return deck.slides.filter { row in
             if row.section != sectionStart?.section || sectionStart == nil { sectionStart = row }
@@ -851,7 +859,7 @@ struct EditorView: View {
     private func slideRow(_ row: Slide) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             let position = directory.position(row.id, in: deck.slides) ?? 0
-            if !row.section.isEmpty && (!search.isEmpty || position == 0 || deck.slides[position - 1].section != row.section) {
+            if !row.section.isEmpty && (position == 0 || deck.slides[position - 1].section != row.section) {
                 if search.isEmpty {
                     Button {
                         if collapsedSections.contains(row.id) { collapsedSections.remove(row.id) }
@@ -874,6 +882,7 @@ struct EditorView: View {
                 }
             }
             let isCurrent = row.id == slide.id
+            let hit = directory.hit(row, search: search)
             let isSelected = isCurrent || selectedPageIDs.contains(row.id)
             Button { chooseSidebarPage(row.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
@@ -887,6 +896,10 @@ struct EditorView: View {
                         Text(String(format: "%02d", position + 1)).monospacedDigit()
                             .fontWeight(row.id == slide.id ? .bold : .regular)
                             .foregroundStyle(row.id == slide.id ? Color.accentColor : Color.secondary)
+                        if hit != nil {
+                            Image(systemName: "magnifyingglass").foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("匹配页")
+                        }
                         Text(row.title).lineLimit(1)
                         if row.isBackup {
                             Image(systemName: "eye.slash").foregroundStyle(.secondary)
@@ -895,12 +908,6 @@ struct EditorView: View {
                         Spacer(minLength: 0)
                     }
                     .font(.caption)
-                    if let hit = directory.hit(row, search: search) {
-                        let snippet = Text(hit.field + " · " + hit.before)
-                            + Text(hit.match).bold().foregroundColor(.accentColor)
-                            + Text(hit.after)
-                        snippet.font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                    }
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1745,7 +1752,7 @@ struct EditorView: View {
 
     private func editorPage(_ direction: Int) -> UUID? {
         deck.editorPage(after: index, direction: direction,
-                        matching: search.isEmpty && slideFilter == .all ? nil : Set(filteredSlides.map(\.id)))
+                        matching: slideFilter == .all ? nil : Set(filteredSlides.map(\.id)))
     }
 
     private func stepEditorPage(_ direction: Int) {
@@ -2800,7 +2807,7 @@ struct EditorView: View {
                !chapter.section.isEmpty {
                 Label(chapter.section, systemImage: "rectangle.split.3x1").lineLimit(1)
             }
-            if !finding && (slideFilter != .all || !search.isEmpty) {
+            if !finding && slideFilter != .all {
                 let filtered = filteredSlides
                 HStack(spacing: 4) {
                     Text("\(slideFilter == .all ? "搜索" : slideFilter.rawValue) · \(filtered.count)/\(deck.slides.count) 页").lineLimit(1)
@@ -2867,7 +2874,7 @@ struct EditorView: View {
                     if !Task.isCancelled, pageToReveal == target { pageToReveal = nil }
                     return
                 }
-                if let range = sectionRange(target) {
+                if !collapsedSections.isEmpty, let range = sectionRange(target) {
                     let header = deck.slides[range.lowerBound].id
                     if header != target, collapsedSections.remove(header) != nil { return }
                 }
@@ -2984,6 +2991,7 @@ private struct SidebarCardPosition: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("sidebar-card-" + id.uuidString)
         cards.register(view, for: id)
     }
 }
