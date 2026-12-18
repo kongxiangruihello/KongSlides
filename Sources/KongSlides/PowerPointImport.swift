@@ -114,13 +114,48 @@ extension PowerPoint {
             context.slideMapping = xml.child("clrMapOvr")?.child("overrideClrMapping")
             let background = content.child("bg") ?? context.layout?.child("cSld")?.child("bg") ??
                 context.master?.child("cSld")?.child("bg")
-            let backgroundColor = background?.child("bgPr").flatMap { context.color($0) }
+            let reference = background?.child("bgRef")
+            let themeFills = context.theme?.child("themeElements")?.child("fmtScheme")?.child("bgFillStyleLst")?.elementChildren ?? []
+            let styleIndex = Int(min(10000, max(0, reference?.number("idx") ?? 0))) - 1001
+            let themeFill = themeFills.indices.contains(styleIndex) ? themeFills[styleIndex] : nil
+            let bgPr = background?.child("bgPr")
+            let backgroundColor = bgPr.flatMap { context.color($0) } ??
+                reference?.elementChildren.first.flatMap { context.resolvedColor($0) }
             var slide = Slide(background: backgroundColor ?? "FFFFFF")
             slide.sourcePart = path
             if ["0", "false"].contains(xml.value("show") ?? "") { slide.hiddenInShow = true }
             if factor < 1 / 12_700.0 { note(.canvas, "源页面超过尺寸上限，已等比缩小。") }
-            if background != nil && backgroundColor == nil {
-                note(.background, "本页使用了渐变、图片或主题背景，已改用白色。")
+            slide.gradient = SlideGradient(bgPr?.child("gradFill") ?? (themeFill?.localName == "gradFill" ? themeFill : nil), context: context)
+            if let blip = bgPr?.child("blipFill")?.child("blip"), let ref = blip.officeRelationship("embed") {
+                let inheritedPath = context.layout?.child("cSld")?.child("bg") != nil ? context.layoutPath : context.masterPath
+                let resources: PartRelationships
+                if content.child("bg") == nil, let inheritedPath {
+                    resources = try archive.recover({ try archive.inheritedLinks(from: inheritedPath) }, fallback: [:]) {
+                        note(.background, $0.localizedDescription)
+                    }
+                } else { resources = links }
+                if let resource = resources[ref], resource.type == "image" {
+                    if imageIDs[resource.path] == nil {
+                        let bytes = try archive.recover({ try archive.part(resource.path, maximum: 48 << 20) }, fallback: nil) {
+                            note(.background, $0.localizedDescription)
+                        }
+                        if let bytes, let image = prepareImage(bytes) {
+                            let hash = SHA256.hash(data: image)
+                            let id = fingerprints[hash] ?? UUID()
+                            fingerprints[hash] = id
+                            imageIDs[resource.path] = id
+                            draft.images[id] = image
+                        }
+                    }
+                    if let id = imageIDs[resource.path] {
+                        let image = SlideObject(kind: .image, x: 0, y: 0, width: canvas.width, height: canvas.height,
+                                                imageID: id, decorationSource: .layout, locked: true, objectName: "页面背景")
+                        slide.objects.append(image)
+                    }
+                }
+            }
+            if background != nil && backgroundColor == nil && slide.gradient == nil && slide.objects.isEmpty {
+                note(.background, "背景资源或特殊填充暂时无法显示，原件保留。")
             }
             if let notes = links.values.first(where: { $0.type == "notesSlide" }) {
                 slide.notesPart = notes.path
@@ -161,8 +196,17 @@ extension PowerPoint {
                 func scopedID(_ raw: String?) -> String? { raw.map { prefix + ":" + $0 } }
                 let isInheritedFooter = layer.source != nil && element.placeholderType == "ftr"
                 if layer.source != nil, element.placeholder != nil {
-                    guard isInheritedFooter, !hasSlideFooter, ["1", "true"].contains(inheritedFooter ?? ""),
-                          layer.source == .layout || layoutFooter == nil else { continue }
+                    let type = element.placeholderType ?? ""
+                    if ["sldNum","dt"].contains(type) {
+                        let enabled = [context.layout, context.master].compactMap { $0?.child("hf")?.value(type) }.first
+                        let onPage = objects.elementChildren.contains { $0.placeholderType == type }
+                        let onLayout = context.layout?.child("cSld")?.child("spTree")?.elementChildren.contains { $0.placeholderType == type } == true
+                        guard !onPage, layer.source == .layout || !onLayout,
+                              ["1","true"].contains(enabled ?? "") || (layer.source == .layout && enabled == nil && element.child("txBody")?.children(named: "p").contains(where: { $0.child("fld") != nil }) == true) else { continue }
+                    } else {
+                        guard isInheritedFooter, !hasSlideFooter, ["1", "true"].contains(inheritedFooter ?? ""),
+                              layer.source == .layout || layoutFooter == nil else { continue }
+                    }
                 }
                 func append(_ object: SlideObject) {
                     var editable = object
@@ -221,8 +265,35 @@ extension PowerPoint {
                     continue
                 }
                 guard name == "sp" || name == "pic" else {
-                    let type = ["graphicFrame": "图表或 SmartArt"][name] ?? "对象"
-                    note(.unsupported, "\(type)「\(label)」未转换。")
+                    let data = element.child("graphic")?.child("graphicData")
+                    let chart = data?.child("chart")
+                    let diagram = data?.child("relIds")
+                    let type = chart != nil ? "图表" : diagram != nil ? "SmartArt" : "对象"
+                    let xf = element.child("xfrm") ?? element.child("spPr")?.child("xfrm")
+                    let origin = xf?.child("off"), extent = xf?.child("ext")
+                    if let x = origin?.number("x"), let y = origin?.number("y"),
+                       let w = extent?.number("cx"), let h = extent?.number("cy"),
+                       let frame = coordinates.frame(x: x, y: y, width: w, height: h, unit: factor) {
+                        var captions = [String]()
+                        let ref = chart?.officeRelationship("id") ?? diagram?.officeRelationship("dm")
+                        if let ref, let target = layer.links[ref], ["chart","diagramData"].contains(target.type) {
+                            let root = try archive.recover({ try archive.xml(target.path) as XMLElement? }, fallback: nil) { _ in }
+                            func collect(_ node: XMLElement, depth: Int) {
+                                guard depth < 24, captions.count < 10 else { return }
+                                if ["t","v"].contains(node.localName ?? ""), let value = node.stringValue,
+                                   !value.isEmpty { captions.append(String(value.prefix(48))) }
+                                for child in node.elementChildren where captions.count < 10 { collect(child, depth: depth + 1) }
+                            }
+                            if let root { collect(root, depth: 0) }
+                        }
+                        let summary = captions.isEmpty ? "请在 PowerPoint 查看原对象" : captions.joined(separator: " · ")
+                        var preview = SlideObject(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+                            text: "〔\(type) · \(label)〕\n" + summary, fontSize: min(22, max(8, frame.height / 6)),
+                            color: "52627A", locked: true, objectName: label)
+                        preview.sourcePreview = true
+                        append(preview)
+                        note(.unsupported, "\(type)「\(label)」仅显示摘要或占位文字，原始对象保存在源包中。", object: preview.id)
+                    } else { note(.unsupported, "\(type)「\(label)」缺少可定位的预览。") }
                     continue
                 }
 
@@ -247,8 +318,9 @@ extension PowerPoint {
                     object.height = slide.objects.isEmpty ? 100 : 140
                     hasGeometry = false
                 }
-                if name != "pic", transform?.hasPowerPointReorientation == true {
-                    note(.geometry, "「\(label)」的旋转或翻转未保留。", object: object.id)
+                if name != "pic", let transform, transform.hasPowerPointReorientation {
+                    object.pictureAppearance = PictureAppearance(angle: ((transform.number("rot") ?? 0) / 60000).truncatingRemainder(dividingBy: 360),
+                        flipHorizontal: transform.powerPointFlag("flipH"), flipVertical: transform.powerPointFlag("flipV"))
                 }
 
                 if name == "pic" {
@@ -303,12 +375,16 @@ extension PowerPoint {
                         opacity = min(1, max(0, amount / 100))
                     }
                     let normalizedAngle = (angle + 180).truncatingRemainder(dividingBy: 360)
-                    let picture = PictureAppearance(angle: (normalizedAngle + 360).truncatingRemainder(dividingBy: 360) - 180,
+                    var picture = PictureAppearance(angle: (normalizedAngle + 360).truncatingRemainder(dividingBy: 360) - 180,
                                                     opacity: opacity, flipHorizontal: transform?.powerPointFlag("flipH") == true,
                                                     flipVertical: transform?.powerPointFlag("flipV") == true)
                     if angle.truncatingRemainder(dividingBy: 180) != 0,
                        abs(coordinates.scaleX - coordinates.scaleY) > max(coordinates.scaleX, coordinates.scaleY) * 0.001 {
                         note(.geometry, "「\(label)」在非等比组合中的旋转效果已近似转换。", object: object.id)
+                    }
+                    if let lum = blip?.child("lum") {
+                        picture.brightness = lum.number("bright").map { min(1, max(-1, $0 / 100000)) }
+                        picture.contrast = lum.number("contrast").map { min(1, max(-1, $0 / 100000)) }
                     }
                     if picture != PictureAppearance() { object.pictureAppearance = picture }
                     if blip?.elementChildren.contains(where: { ["alphaBiLevel", "alphaInv", "alphaRepl", "alphaMod"].contains($0.localName ?? "") }) == true {
@@ -337,9 +413,20 @@ extension PowerPoint {
                 let textBody = isInheritedFooter && localBody?.plainText.isEmpty != false
                     ? ancestry.dropFirst().compactMap { $0.child("txBody") }.first(where: { !$0.plainText.isEmpty })
                     : localBody
-                let text = textBody?.text(softBreak: "\u{2028}") ?? ""
-                let fill = properties.flatMap { context.color($0) }
-                guard !text.isEmpty || fill != nil else {
+                var text = textBody?.text(softBreak: "\u{2028}") ?? ""
+                if element.placeholderType == "sldNum" {
+                    text = String(index + Int(min(1_000_000, max(0, root.number("firstSlideNum") ?? 1))))
+                }
+                if element.placeholderType == "dt" && (text.isEmpty || text == "‹日期/时间›") {
+                    text = Date().formatted(date: .numeric, time: .omitted)
+                }
+                var fill = properties.flatMap { context.color($0) }
+                if fill == nil, properties?.child("noFill") == nil,
+                   let ref = element.child("style")?.child("fillRef"), (ref.number("idx") ?? 0) > 0,
+                   let color = ref.elementChildren.first { fill = context.resolvedColor(color) }
+                let line = properties?.child("ln")
+                let stroke = line.flatMap { context.color($0) }
+                guard !text.isEmpty || fill != nil || stroke != nil else {
                     if element.placeholder == nil { note(.unsupported, "「\(label)」的形状或效果未转换。") }
                     continue
                 }
@@ -347,16 +434,19 @@ extension PowerPoint {
                     note(element.placeholder != nil ? .placeholder : .geometry,
                          "「\(label)」使用了默认位置。", object: object.id)
                 }
-                if (preset != nil && preset != "rect") || properties?.child("ln")?.child("solidFill") != nil ||
+                if (preset != nil && !OfficeDrawing.shapes.contains(preset ?? "")) ||
                     properties?.child("gradFill") != nil || properties?.child("custGeom") != nil ||
                     (fill == nil && (element.child("style")?.child("fillRef")?.number("idx") ?? 0) > 0) {
                     note(.geometry, "「\(label)」的形状、边框或填充已简化。", object: object.id)
                 }
-                if let fill {
+                if fill != nil || stroke != nil {
                     var background = object
+                    if let preset, preset != "rect", OfficeDrawing.shapes.contains(preset) { background.presetShape = preset }
+                    if let stroke { background.outline = ImportedBorder(color: stroke, width: min(100, max(0, (line?.number("w") ?? 12700) * factor))) }
+                    if fill == nil { background.hollow = true }
                     if !text.isEmpty { background.id = UUID() }
                     background.kind = .rectangle
-                    background.color = fill
+                    background.color = fill ?? "FFFFFF"
                     append(background)
                 }
                 if let textBody, !text.isEmpty {
@@ -369,7 +459,7 @@ extension PowerPoint {
                     object.bold = imported.bold
                     object.color = imported.color
                     object.textLayout = imported.layout
-                    if let first = imported.runs.first,
+                    if text == textBody.text(softBreak: "\u{2028}"), let first = imported.runs.first,
                        first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         object.textRuns = imported.runs
                     }

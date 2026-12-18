@@ -244,6 +244,8 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var sourceShapeID: String?
     var sourceGroups: [String]?
     var presetShape: String?
+    var outline: ImportedBorder?
+    var hollow: Bool?
     var sourcePreview: Bool?
 
     var isLocked: Bool { locked == true }
@@ -331,13 +333,14 @@ struct Slide: Codable, Identifiable, Equatable {
     var teacherOnly: Bool?
     var originalPDFPage: RestorablePDFPage?
     var courseFooterHidden: Bool?
+    var gradient: SlideGradient?
     var sourcePart: String?
     var notesPart: String?
 
     var isBackup: Bool { hiddenInShow == true }
 
     var title: String {
-        let title = objects.lazy.filter { $0.kind == .text && $0.decorationSource == nil && $0.isCourseFooter != true }
+        let title = objects.lazy.filter { $0.kind == .text && $0.decorationSource == nil && $0.isCourseFooter != true && $0.sourcePreview != true }
             .map { $0.text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框" }.first
         return title ?? "空白页"
     }
@@ -411,7 +414,7 @@ struct Deck: Codable, Equatable {
         }
         var usedImages: Set<UUID> = []
         for slide in result.slides {
-            guard Set(slide.objects.map(\.id)).count == slide.objects.count else {
+            guard slide.gradient?.valid != false, Set(slide.objects.map(\.id)).count == slide.objects.count else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             for object in slide.objects + (slide.originalPDFPage?.objects ?? []) {
@@ -424,7 +427,7 @@ struct Deck: Codable, Equatable {
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,
                       object.characterStyle?.isValid != false, object.pictureCrop?.isValid != false,
-                      object.pictureAppearance?.isValid != false, object.validTextRuns else {
+                      object.outline?.valid != false, object.pictureAppearance?.isValid != false, object.validTextRuns else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 guard object.kind != .table || object.table?.isValid == true,

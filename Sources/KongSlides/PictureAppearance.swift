@@ -6,8 +6,10 @@ struct PictureAppearance: Codable, Equatable {
     var opacity = 1.0
     var flipHorizontal = false
     var flipVertical = false
+    var brightness: Double?
+    var contrast: Double?
 
-    var isValid: Bool { (-360...360).contains(angle) && (0...1).contains(opacity) }
+    var isValid: Bool { (-360...360).contains(angle) && (0...1).contains(opacity) && abs(brightness ?? 0) <= 1 && abs(contrast ?? 0) <= 1 }
 
     // The object model uses a top-left origin; Core Graphics uses a bottom-left origin.
     var clockwiseRadians: CGFloat { CGFloat(angle * .pi / 180) }

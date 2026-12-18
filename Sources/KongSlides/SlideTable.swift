@@ -11,6 +11,7 @@ struct SlideTable: Codable, Equatable {
         var bold = false
         var color = Palette.ink
         var fill: String?
+        var borders: [String: ImportedBorder]?
         var layout: SlideTextLayout?
         var runs: [SlideTextRun]?
 
@@ -58,7 +59,8 @@ struct SlideTable: Codable, Equatable {
     }
 
     var isValid: Bool {
-        occupancy != nil && cells.allSatisfy {
+        guard cells.allSatisfy({ $0.borders?.values.allSatisfy(\.valid) != false }) else { return false }
+        return occupancy != nil && cells.allSatisfy {
             (8...200).contains($0.fontSize) && $0.layout?.isValid != false && $0.textObject.validTextRuns
         }
     }

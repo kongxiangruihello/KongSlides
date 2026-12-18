@@ -7,7 +7,7 @@ struct PictureCrop: Codable, Equatable {
     var bottom = 0.0
 
     var isValid: Bool {
-        [left, top, right, bottom].allSatisfy { (0...0.99).contains($0) } &&
+        [left, top, right, bottom].allSatisfy { (-10...0.99).contains($0) } &&
             left + right <= 0.99 && top + bottom <= 0.99
     }
 

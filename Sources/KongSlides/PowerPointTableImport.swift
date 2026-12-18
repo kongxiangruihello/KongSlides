@@ -43,6 +43,16 @@ struct ImportedTable {
                 let properties = node.child("tcPr")
                 var cell = SlideTable.Cell(row: row, column: column, rowSpan: rowSpan, columnSpan: columnSpan)
                 cell.fill = properties.flatMap { context.color($0) }
+                var borders = [String: ImportedBorder]()
+                for name in ["lnL","lnR","lnT","lnB"] {
+                    guard let line = properties?.child(name) else { continue }
+                    let width = line.child("noFill") == nil ? min(100, max(0, (line.number("w") ?? 7620) * textUnit)) : 0
+                    let color = context.color(line) ?? "D2DAE6"
+                    if color != "D2DAE6" || abs(width - 0.6) > 0.00001 {
+                        borders[name] = ImportedBorder(color: color, width: width)
+                    }
+                }
+                if !borders.isEmpty { cell.borders = borders }
                 let defaultBorder = "D2DAE6"
                 let lineNames = ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr"]
                 approximate = approximate || lineNames.contains { name in
@@ -63,6 +73,7 @@ struct ImportedTable {
                     cell.bold = imported.bold
                     cell.color = imported.color
                     var layout = imported.layout
+                    if let anchor = properties?.value("anchor"), ["ctr","b"].contains(anchor) { layout.anchor = anchor }
                     func margin(_ name: String, defaultValue: Double, dimension: Double) -> Double {
                         min(dimension / 2, max(0, (properties?.number(name) ?? defaultValue) * textUnit))
                     }

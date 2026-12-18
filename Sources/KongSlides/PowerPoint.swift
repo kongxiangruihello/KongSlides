@@ -162,7 +162,7 @@ enum PowerPoint {
             let visibility = slide.isBackup ? " show=\"0\"" : ""
             let slideXML = """
             <p:sld \(namespace)\(visibility)><p:cSld>
-            <p:bg><p:bgPr>\(fill(slide.background))<a:effectLst/></p:bgPr></p:bg>
+            <p:bg><p:bgPr>\(slide.gradient?.xml ?? fill(slide.background))<a:effectLst/></p:bgPr></p:bg>
             \(shapeTree(shapes))
             </p:cSld>\(overrides)</p:sld>
             """
@@ -209,7 +209,7 @@ enum PowerPoint {
 
     private static func geometry(_ object: SlideObject) -> String {
         var transform = ""
-        if let picture = object.pictureAppearance, object.kind == .image {
+        if let picture = object.pictureAppearance {
             if picture.angle != 0 {
                 let angle = (Int((picture.angle * 60_000).rounded()) % 21_600_000 + 21_600_000) % 21_600_000
                 transform += " rot=\"\(angle)\""
@@ -220,7 +220,7 @@ enum PowerPoint {
         return """
         <a:xfrm\(transform)><a:off x="\(emu(object.x))" y="\(emu(object.y))"/>
         <a:ext cx="\(emu(object.width))" cy="\(emu(object.height))"/></a:xfrm>
-        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:prstGeom prst="\(object.presetShape.flatMap { OfficeDrawing.shapes.contains($0) ? $0 : nil } ?? "rect")"><a:avLst/></a:prstGeom>
         """
     }
 
@@ -240,7 +240,7 @@ enum PowerPoint {
         """
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Rectangle \(id)"/>
         <p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>\(geometry(object))\(fill(object.color))<a:ln><a:noFill/></a:ln></p:spPr></p:sp>
+        <p:spPr>\(geometry(object))\(object.hollow == true ? "<a:noFill/>" : fill(object.color))<a:ln w="\(emu(object.outline?.width ?? 0))">\(object.outline?.xml ?? "<a:noFill/>")</a:ln></p:spPr></p:sp>
         """
     }
 
@@ -290,13 +290,14 @@ enum PowerPoint {
                 }
                 let inset = cell.layout?.insets ?? .init()
                 let lines = ["lnL", "lnR", "lnT", "lnB"].map { name in
-                    "<a:\(name) w=\"7620\">\(fill("D2DAE6"))</a:\(name)>"
+                    let line = cell.borders?[name] ?? ImportedBorder(color: "D2DAE6", width: 0.6)
+                    return "<a:\(name) w=\"\(emu(line.width))\">\(line.xml)</a:\(name)>"
                 }.joined()
                 return """
                 <a:tc\(attributes)><a:txBody><a:bodyPr/><a:lstStyle/>
                 \(paragraphs(cell.text, fontSize: cell.fontSize, bold: cell.bold, color: cell.color,
                              layout: cell.layout, object: cell.textObject))</a:txBody>
-                <a:tcPr marL="\(emu(inset.left))" marR="\(emu(inset.right))" marT="\(emu(inset.top))" marB="\(emu(inset.bottom))">
+                <a:tcPr anchor="\(cell.layout?.anchor ?? "t")" marL="\(emu(inset.left))" marR="\(emu(inset.right))" marT="\(emu(inset.top))" marB="\(emu(inset.bottom))">
                 \(lines)\(cell.fill.map(fill) ?? "<a:noFill/>")</a:tcPr></a:tc>
                 """
             }.joined()
@@ -331,7 +332,10 @@ enum PowerPoint {
             </p:extLst></p:nvPr>
             """
         let opacity = object.pictureAppearance?.opacity ?? 1
-        let effect = opacity < 1 ? "<a:alphaModFix amt=\"\(Int((opacity * 100_000).rounded()))\"/>" : ""
+        var effect = opacity < 1 ? "<a:alphaModFix amt=\"\(Int((opacity * 100_000).rounded()))\"/>" : ""
+        if let appearance = object.pictureAppearance, appearance.brightness != nil || appearance.contrast != nil {
+            effect += "<a:lum bright=\"\(Int(((appearance.brightness ?? 0) * 100000).rounded()))\" contrast=\"\(Int(((appearance.contrast ?? 0) * 100000).rounded()))\"/>"
+        }
         return """
         <p:pic><p:nvPicPr>\(properties)</p:nvPicPr>
         <p:blipFill><a:blip r:embed="rId\(relationship)">\(effect)</a:blip>\(crop)<a:stretch><a:fillRect/></a:stretch></p:blipFill>

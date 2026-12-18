@@ -53,6 +53,14 @@ struct PowerPointGroup {
                 switch child.localName {
                 case "nvGrpSpPr", "grpSpPr":
                     continue
+                case "AlternateContent":
+                    guard depth < 32 else { report(.unsupported, "兼容对象嵌套过深。"); continue }
+                    let fallback = child.child("Fallback")
+                    let choice = child.child("Choice")
+                    if let branch = fallback?.elementChildren.isEmpty == false ? fallback : choice {
+                        report(.unsupported, "使用 Office 兼容预览，保留源包时可继续在 PowerPoint 中编辑。")
+                        try visit(branch, coordinates: coordinates, depth: depth + 1, group: group)
+                    } else { report(.unsupported, "没有可用的兼容预览。") }
                 case "grpSp":
                     let label = child.powerPointLabel
                     let group = group ?? UUID()

@@ -39,13 +39,29 @@ enum SlideDrawing {
         let height = canvas.height
         context.setFillColor(Palette.color(slide.background).cgColor)
         context.fill(CGRect(origin: .zero, size: canvas.size))
+        slide.gradient?.draw(in: CGRect(origin: .zero, size: canvas.size), context: context)
         for object in slide.objects {
             let rect = CGRect(x: object.x, y: Double(height) - object.y - object.height,
                               width: object.width, height: object.height)
+            context.saveGState()
+            defer { context.restoreGState() }
+            if object.kind != .image, let appearance = object.pictureAppearance {
+                context.translateBy(x: rect.midX, y: rect.midY)
+                context.rotate(by: -appearance.clockwiseRadians)
+                context.scaleBy(x: appearance.flipHorizontal ? -1 : 1, y: appearance.flipVertical ? -1 : 1)
+                context.translateBy(x: -rect.midX, y: -rect.midY)
+            }
             switch object.kind {
             case .rectangle:
                 context.setFillColor(Palette.color(object.color).cgColor)
-                context.fill(rect)
+                let path = OfficeDrawing.path(object.presetShape, in: rect)
+                if object.hollow != true { context.addPath(path); context.fillPath() }
+                if let border = object.outline, border.width > 0 {
+                    context.setLineWidth(border.width)
+                    context.setStrokeColor(Palette.color(border.color).cgColor)
+                    context.addPath(path)
+                    context.strokePath()
+                }
             case .image:
                 guard let id = object.imageID, let data = images[id], let image = cachedPicture?(data, id) ?? picture(data) else { continue }
                 context.saveGState()
@@ -57,7 +73,7 @@ enum SlideDrawing {
                     context.translateBy(x: -rect.midX, y: -rect.midY)
                 }
                 context.clip(to: rect)
-                context.draw(image, in: object.pictureCrop?.imageRect(inside: rect) ?? rect)
+                context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: object.pictureCrop?.imageRect(inside: rect) ?? rect)
                 context.restoreGState()
             case .text:
                 drawText(object, in: rect, context: context)
@@ -142,7 +158,19 @@ enum SlideDrawing {
                 context.setFillColor(Palette.color(color).cgColor)
                 context.fill(area)
             }
-            context.stroke(area)
+            context.saveGState()
+            if let borders = cell.borders {
+                let tl = CGPoint(x: area.minX, y: area.maxY), tr = CGPoint(x: area.maxX, y: area.maxY)
+                let bl = CGPoint(x: area.minX, y: area.minY), br = CGPoint(x: area.maxX, y: area.minY)
+                for (edge, a, b) in [("lnL",tl,bl),("lnR",tr,br),("lnT",tl,tr),("lnB",bl,br)] {
+                    let border = borders[edge] ?? ImportedBorder(color: "D2DAE6", width: 0.6)
+                    if border.width <= 0 { continue }
+                    context.setStrokeColor(Palette.color(border.color).cgColor)
+                    context.setLineWidth(border.width)
+                    context.strokeLineSegments(between: [a,b])
+                }
+            } else { context.stroke(area) }
+            context.restoreGState()
             if !cell.text.isEmpty { drawText(cell.textObject, in: area, context: context) }
         }
         context.restoreGState()

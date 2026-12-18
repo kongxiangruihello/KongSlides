@@ -66,8 +66,8 @@ struct PowerPointLayout {
     }
 
     func color(_ element: XMLElement) -> String? {
-        if let explicit = element.rgbFill { return explicit }
-        return schemeColor(element.child("solidFill")?.child("schemeClr"))
+        guard let node = element.child("solidFill")?.elementChildren.first else { return nil }
+        return resolvedColor(node)
     }
 
     func schemeColor(_ scheme: XMLElement?) -> String? {
