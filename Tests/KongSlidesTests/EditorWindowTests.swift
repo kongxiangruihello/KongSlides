@@ -28,7 +28,7 @@ final class EditorWindowTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(40))
             }
             window.contentView?.layoutSubtreeIfNeeded()
-            print("2300-window reached", n, OpenTiming.now - start)
+            print("2300-window expected", n, "actual", (pages.firstIndex { $0.id == editor.activePageID } ?? -1) + 1, OpenTiming.now - start)
             XCTAssertEqual(editor.activePageID, pages[n - 1].id)
         }
         editor.findText = "第十二讲"
@@ -50,7 +50,7 @@ final class EditorWindowTests: XCTestCase {
         editor.findText = "末页独有"
         try await waitForPage(2300)
         editor.findText = "共同关键词"
-        try await Task.sleep(for: .milliseconds(700))
+        // The shortcut can arrive while the background scan is still pending.
         editor.findDirection = 1
         editor.findRequest = UUID()
         try await waitForPage(1)

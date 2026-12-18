@@ -141,6 +141,7 @@ struct EditorView: View {
         nonmutating set { session.findText = newValue }
     }
     @State private var findPending = false
+    @State private var queuedFind: (term: String, direction: Int)?
     @State private var savedFilter = ClassroomSlideFilter.all
     @FocusState private var findFocused: Bool
     @State private var previewPlayback = MoviePlayback()
@@ -750,7 +751,7 @@ struct EditorView: View {
 
     private func openFind() {
         if !finding {
-            pageToReveal = slide.id
+            if slideFilter != .all || !collapsedSections.isEmpty { pageToReveal = slide.id }
             findInput = search
             savedFilter = slideFilter
             slideFilter = .all
@@ -762,6 +763,7 @@ struct EditorView: View {
     private func closeFind() {
         findFocused = false
         finding = false
+        queuedFind = nil
         findPending = false
         slideFilter = search.isEmpty && savedFilter.includes(slide) ? savedFilter : .all
         search = ""
@@ -770,7 +772,12 @@ struct EditorView: View {
 
     private func moveFind(_ direction: Int) {
         let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty, term == search else { return }
+        guard !term.isEmpty else { return }
+        if term != search {
+            queuedFind = (term, direction)
+            return
+        }
+        queuedFind = nil
         let matches = directory.matching(deck.slides, filter: .all, search: term)
         guard let target = directory.findTarget(in: matches, current: slide.id, direction: direction) else { return }
         activatePages(SidebarPageSelection(current: target, selected: [target], anchor: target),
@@ -795,6 +802,8 @@ struct EditorView: View {
                     .onAppear { findFocused = true }
                     .task(id: findInput) {
                         let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !Task.isCancelled else { return }
+                        if queuedFind?.term != term { queuedFind = nil }
                         findPending = !term.isEmpty && search != term
                         guard !term.isEmpty else { search = ""; return }
                         guard findPending else { return }
@@ -811,7 +820,7 @@ struct EditorView: View {
                         if pages == deck.slides { directory.install(result, pages: pages, term: term) }
                         search = term
                         findPending = false
-                        moveFind(0)
+                        moveFind(queuedFind?.term == term ? queuedFind?.direction ?? 0 : 0)
                     }
                 if !findInput.isEmpty {
                     Button { findInput = ""; search = ""; findFocused = true } label: {
