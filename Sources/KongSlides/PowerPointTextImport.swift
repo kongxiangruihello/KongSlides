@@ -4,13 +4,38 @@ import FoundationXML
 #endif
 
 struct PowerPointLayout {
-    var layout: XMLElement?
-    var master: XMLElement?
-    var theme: XMLElement?
+    var layout: XMLElement? { didSet { layoutPlaceholders = placeholders(in: layout) } }
+    var master: XMLElement? { didSet { masterPlaceholders = placeholders(in: master) } }
+    var theme: XMLElement? {
+        didSet {
+            let scheme = theme?.child("themeElements")?.child("fontScheme")
+            major = ThemeFonts(scheme?.child("majorFont"))
+            minor = ThemeFonts(scheme?.child("minorFont"))
+        }
+    }
     var defaults: XMLElement?
     var layoutPath: String?
     var masterPath: String?
     var slideMapping: XMLElement?
+
+    private var layoutPlaceholders: [XMLElement] = []
+    private var masterPlaceholders: [XMLElement] = []
+
+    init(defaults: XMLElement? = nil) { self.defaults = defaults }
+
+    private struct ThemeFonts {
+        let latin, eastAsian, simplified, traditional: String?
+
+        init(_ group: XMLElement?) {
+            latin = group?.child("latin")?.value("typeface")
+            eastAsian = group?.child("ea")?.value("typeface")
+            let fonts = group?.children(named: "font") ?? []
+            simplified = fonts.first { $0.value("script") == "Hans" }?.value("typeface")
+            traditional = fonts.first { $0.value("script") == "Hant" }?.value("typeface")
+        }
+    }
+    private var major = ThemeFonts(nil)
+    private var minor = ThemeFonts(nil)
 
     private func placeholders(in part: XMLElement?) -> [XMLElement] {
         (part?.child("cSld")?.child("spTree")?.elementChildren ?? []).filter { $0.placeholder != nil }
@@ -20,7 +45,7 @@ struct PowerPointLayout {
         guard let placeholder = shape.placeholder else { return [shape] }
         let index = placeholder.value("idx") ?? "0"
         let type = placeholder.value("type")
-        let layoutShapes = placeholders(in: layout)
+        let layoutShapes = layoutPlaceholders
         let layoutShape: XMLElement?
         if shape.placeholderType == "ftr" {
             layoutShape = layoutShapes.first { $0.placeholderType == "ftr" }
@@ -32,7 +57,7 @@ struct PowerPointLayout {
         }
 
         let kind = layoutShape?.placeholderType ?? type ?? "obj"
-        let masterShapes = placeholders(in: master)
+        let masterShapes = masterPlaceholders
         let masterKind = kind == "ctrTitle" ? "title" : kind
         let masterShape = masterShapes.first { $0.placeholderType == masterKind } ??
             (["body", "obj", "subTitle"].contains(kind) ? masterShapes.first { $0.placeholderType == "body" } : nil)
@@ -86,18 +111,17 @@ struct PowerPointLayout {
         }
         let lang = style.lazy.compactMap { $0.value("lang") }.first?.lowercased() ?? ""
         let script = lang.contains("tw") || lang.contains("hk") || lang.contains("hant") ? "Hant" : "Hans"
-        let fonts = theme?.child("themeElements")?.child("fontScheme")
         for format in style {
             let candidates = eastAsian ? ["ea", "latin"] : ["latin"]
             for kind in candidates {
                 guard let face = format.child(kind)?.value("typeface"), !face.isEmpty else { continue }
                 if !face.hasPrefix("+") { return face }
-                let group = fonts?.child(face.hasPrefix("+mj") ? "majorFont" : "minorFont")
+                let group = face.hasPrefix("+mj") ? major : minor
                 if eastAsian || face.hasSuffix("-ea") {
-                    if let localized = group?.children(named: "font").first(where: { $0.value("script") == script })?.value("typeface"),
+                    if let localized = script == "Hant" ? group.traditional : group.simplified,
                        !localized.isEmpty { return localized }
-                    if let generic = group?.child("ea")?.value("typeface"), !generic.isEmpty { return generic }
-                } else if let latin = group?.child("latin")?.value("typeface"), !latin.isEmpty {
+                    if let generic = group.eastAsian, !generic.isEmpty { return generic }
+                } else if let latin = group.latin, !latin.isEmpty {
                     return latin
                 }
             }
@@ -149,10 +173,14 @@ struct ImportedText {
         var hasLeadingStyle = false
 
         var offset = 0
+        var stylesByLevel: [Int: [XMLElement]] = [:]
         for paragraph in body.children(named: "p") {
             let local = paragraph.child("pPr")
             let level = Int(min(8, max(0, local?.number("lvl") ?? 0)))
-            var inheritance = context.defaultText(for: shape, ancestry: ancestry, level: level)
+            if stylesByLevel[level] == nil {
+                stylesByLevel[level] = context.defaultText(for: shape, ancestry: ancestry, level: level)
+            }
+            var inheritance = stylesByLevel[level] ?? []
             if let local { inheritance.insert(local, at: 0) }
             let defaults = inheritance.compactMap { $0.child("defRPr") }
             for item in paragraph.elementChildren {

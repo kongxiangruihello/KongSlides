@@ -34,11 +34,13 @@ extension PowerPoint {
 
     struct ImportedDeck {
         let deck: Deck
+        let totalPages: Int
     }
 
     static func read(_ url: URL, fontAvailable: ((String) -> Bool)? = nil,
                      progress: ((Int, Int) -> Void)? = nil,
                      useIndexedArchive: Bool = true,
+                     coverOnly: Bool = false,
                      firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                      prepareImage: (Data) -> Data?) throws -> ImportedDeck {
         try Task.checkCancellation()
@@ -64,8 +66,17 @@ extension PowerPoint {
         var imageIDs: [String: UUID] = [:]
         let source = url.lastPathComponent
 
+        let defaults = root.child("defaultTextStyle")
+        var fontChecks: [String: Bool] = [:]
+        func missingFont(_ name: String) -> Bool {
+            guard let fontAvailable else { return false }
+            if let available = fontChecks[name] { return !available }
+            let available = fontAvailable(name)
+            fontChecks[name] = available
+            return !available
+        }
         var readableSlides = 0
-        for (index, slideID) in slideIDs.enumerated() {
+        func readSlide(_ index: Int, _ slideID: XMLElement) throws {
             try Task.checkCancellation()
             defer { progress?(index + 1, slideIDs.count) }
             var diagnostics: [ImportDiagnostic] = []
@@ -99,13 +110,13 @@ extension PowerPoint {
                 placeholder.hiddenInShow = true
                 placeholder.importReport = SlideImportReport(sourceName: source, sourcePage: index + 1, diagnostics: diagnostics)
                 draft.slides.append(placeholder)
-                continue
+                return
             }
             readableSlides += 1
             let links = try archive.recover({ try archive.links(from: path, optional: true) }, fallback: [:]) {
                 note(.unsupported, "本页部分资源关系无法读取：\($0.localizedDescription)")
             }
-            var context = PowerPointLayout(defaults: root.child("defaultTextStyle"))
+            var context = PowerPointLayout(defaults: defaults)
             if let path = links.values.first(where: { $0.type == "slideLayout" })?.path {
                 context = try archive.recover({ try archive.layout(at: path, defaults: context.defaults) }, fallback: context) {
                     note(.geometry, "版式或主题无法读取：\($0.localizedDescription)")
@@ -468,7 +479,7 @@ extension PowerPoint {
                         object = SlideText.fitImported(object)
                     }
                     let fonts = Set(imported.runs.compactMap(\.fontName)).sorted()
-                    for font in fonts where fontAvailable?(font) == false {
+                    for font in fonts where missingFont(font) {
                         note(.font, "「\(label)」使用了本机缺少的字体「\(font)」，显示时使用可用的替代字体。", object: object.id)
                     }
                     if imported.mixed {
@@ -505,8 +516,14 @@ extension PowerPoint {
             draft.slides.append(slide)
             if index == 0 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
         }
+        let count = coverOnly ? 1 : slideIDs.count
+        draft.slides.reserveCapacity(count)
+        for index in 0..<count {
+            // Release temporary Foundation XML nodes and layout objects between pages.
+            try autoreleasepool { try readSlide(index, slideIDs[index]) }
+        }
         guard readableSlides > 0 else { throw PowerPointReadError.invalidPart("未找到可读取的幻灯片") }
-        return ImportedDeck(deck: try draft.validated())
+        return ImportedDeck(deck: try draft.validated(), totalPages: slideIDs.count)
     }
 }
 
@@ -739,7 +756,9 @@ extension XMLElement {
 
     func children(named name: String) -> [XMLElement] { elementChildren.filter { $0.localName == name } }
 
-    func child(_ name: String) -> XMLElement? { elementChildren.first { $0.localName == name } }
+    func child(_ name: String) -> XMLElement? {
+        children?.first { $0 is XMLElement && $0.localName == name } as? XMLElement
+    }
 
     func unqualifiedAttribute(_ name: String) -> XMLNode? {
         attributes?.first { $0.name == name }
