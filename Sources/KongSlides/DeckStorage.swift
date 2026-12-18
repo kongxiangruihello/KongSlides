@@ -24,6 +24,7 @@ struct DeckStorage {
         let pages: [String]
         let assets: [String]
         let imageKeys: [UUID: String]?
+        let grouped: Bool?
     }
     private var pointer: URL { folder.appendingPathComponent("current") }
     private func path(_ key: String) throws -> URL {
@@ -56,7 +57,7 @@ struct DeckStorage {
         var images = [UUID: (data: Data, key: String)]()
     }
 
-    func write(_ input: Deck, revision: Revision? = nil) throws {
+    func write(_ input: Deck, revision: Revision? = nil, groupPages: Bool = false) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
@@ -89,23 +90,36 @@ struct DeckStorage {
         let meta = try store(encoder.encode(header))
         assets.formUnion(referenced)
         var pages = [String]()
-        for page in slides {
-            try Task.checkCancellation()
-            if let previous = revision?.pages[page.id], previous.slide == page,
-               fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path),
-               previous.assets.allSatisfy({ fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
-                next.pages[page.id] = previous
-                pages.append(previous.key)
-                assets.formUnion(previous.assets)
-            } else {
+        // Immutable PPTX caches do not need one file per slide. Recovery still
+        // stores individual pages for incremental writes and old snapshots.
+        let grouped = groupPages && revision == nil
+        if grouped {
+            for start in stride(from: 0, to: slides.count, by: 64) {
+                try Task.checkCancellation()
                 referenced = []
-                let key = try store(encoder.encode(page))
-                next.pages[page.id] = (page, key, referenced)
-                pages.append(key)
+                let end = min(slides.count, start + 64)
+                pages.append(try store(encoder.encode(Array(slides[start..<end]))))
                 assets.formUnion(referenced)
             }
+        } else {
+            for page in slides {
+                try Task.checkCancellation()
+                if let previous = revision?.pages[page.id], previous.slide == page,
+                   fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path),
+                   previous.assets.allSatisfy({ fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                    next.pages[page.id] = previous
+                    pages.append(previous.key)
+                    assets.formUnion(previous.assets)
+                } else {
+                    referenced = []
+                    let key = try store(encoder.encode(page))
+                    next.pages[page.id] = (page, key, referenced)
+                    pages.append(key)
+                    assets.formUnion(referenced)
+                }
+            }
         }
-        let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted(), imageKeys: imageKeys)
+        let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted(), imageKeys: imageKeys, grouped: grouped ? true : nil)
         let key = try store(JSONEncoder().encode(manifest))
         // Publish only after all referenced files exist. Never mutate a live blob.
         try Data(key.utf8).write(to: pointer, options: .atomic)
@@ -140,9 +154,16 @@ struct DeckStorage {
             }
         }
         guard !manifest.pages.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        result.slides = try manifest.pages.map { page in
+        result.slides = []
+        for page in manifest.pages {
             try Task.checkCancellation()
-            return try decoder.decode(Slide.self, from: read(page))
+            if manifest.grouped == true {
+                let batch = try decoder.decode([Slide].self, from: read(page))
+                guard (1...64).contains(batch.count) else { throw CocoaError(.fileReadCorruptFile) }
+                result.slides.append(contentsOf: batch)
+            } else {
+                result.slides.append(try decoder.decode(Slide.self, from: read(page)))
+            }
         }
         return try result.validated()
     }
@@ -153,7 +174,7 @@ enum LastImport {
     static let queue = DispatchQueue(label: "KongSlides.LastImport", qos: .utility)
     private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v2")
     static func key(_ url: URL) -> String? {
-        guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 512 * 1024 * 1024 else { return nil }
+        guard let stamp = NativeDocumentStamp(at: url), stamp.size <= 1536 * 1024 * 1024 else { return nil }
         guard let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .attributeModificationDateKey]),
               let changed = values.attributeModificationDate else { return nil }
         return LargeMedia.digest(Data("\(url.path)|\(stamp.inode)|\(stamp.modified.timeIntervalSince1970)|\(stamp.size)|\(changed.timeIntervalSince1970)".utf8))
@@ -164,13 +185,16 @@ enum LastImport {
         return queue.sync { try? DeckStorage(folder: folder).load() }
     }
     static func remember(_ deck: Deck, key: String) {
-        guard deck.slides.count >= 100, deck.images.values.reduce(0, { $0 + $1.count }) <= 256 * 1024 * 1024,
+        let imageBytes = deck.images.values.reduce(0) { $0 + $1.count }
+        guard deck.slides.count >= 100, imageBytes <= 1024 * 1024 * 1024,
               !deck.slides.contains(where: { $0.objects.contains(where: { $0.movie != nil }) }) else { return }
         queue.async {
             let fm = FileManager.default
+            if let space = try? fm.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber,
+               space.int64Value < Int64(imageBytes) + 2_147_483_648 { return }
             try? fm.removeItem(at: root)
             let folder = root.appendingPathComponent(key)
-            try? DeckStorage(folder: folder).write(deck)
+            try? DeckStorage(folder: folder).write(deck, groupPages: true)
         }
     }
 }

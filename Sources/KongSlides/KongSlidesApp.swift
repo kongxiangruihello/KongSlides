@@ -136,7 +136,11 @@ struct EditorView: View {
     @State private var inspectorDrag = 0.0
     @State private var search = ""
     @State private var finding = false
-    @State private var findInput = ""
+    private var findInput: String {
+        get { session.findText }
+        nonmutating set { session.findText = newValue }
+    }
+    @State private var findPending = false
     @State private var savedFilter = ClassroomSlideFilter.all
     @FocusState private var findFocused: Bool
     @State private var previewPlayback = MoviePlayback()
@@ -155,7 +159,7 @@ struct EditorView: View {
     private var deck: Deck { document.deck }
     private var index: Int { directory.position(slideID, in: deck.slides) ?? 0 }
     private var slide: Slide { deck.slides[index] }
-    private var selectedPages: Set<UUID> { selectedPageIDs.intersection(deck.slides.map(\.id)) }
+    private var selectedPages: Set<UUID> { selectedPageIDs.filter { directory.position($0, in: deck.slides) != nil } }
     private var selectedObjects: Set<UUID> {
         let valid = Set(slide.objects.filter { !$0.isLocked }.map(\.id))
         return additionalObjects.union(objectID.map { [$0] } ?? []).intersection(valid)
@@ -218,7 +222,7 @@ struct EditorView: View {
         .onAppear {
             imageCache.preload(deck, positions: [index, index + 1])
             if deck.slides.first?.id != slideID { pageToReveal = slideID }
-            if deck.importedTitle != nil && deck.slides.contains(where: { $0.importReport != nil }) {
+            if deck.slides.count < 100 && deck.importedTitle != nil && deck.slides.contains(where: { $0.importReport != nil }) {
                 reviewMode = .imported
             }
             if RecoverySession.shared.shouldOffer() { recoverySheet = true }
@@ -752,6 +756,7 @@ struct EditorView: View {
     private func closeFind() {
         findFocused = false
         finding = false
+        findPending = false
         search = ""
         slideFilter = savedFilter.includes(slide) ? savedFilter : .all
         pageToReveal = slide.id
@@ -759,11 +764,9 @@ struct EditorView: View {
 
     private func moveFind(_ direction: Int) {
         let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let changed = term != search
-        search = term
-        guard !term.isEmpty else { return }
+        guard !term.isEmpty, term == search else { return }
         let matches = directory.matching(deck.slides, filter: .all, search: term)
-        guard let target = FindPage.target(in: matches, current: slide.id, direction: changed ? 0 : direction) else { return }
+        guard let target = FindPage.target(in: matches, current: slide.id, direction: direction) else { return }
         activatePages(SidebarPageSelection(current: target, selected: [target], anchor: target),
                       reveal: true, keepFindFocus: findFocused)
     }
@@ -778,16 +781,30 @@ struct EditorView: View {
             Text("查找").font(.headline)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索整个课件", text: $findInput)
+                TextField("搜索整个课件", text: Binding(get: { findInput }, set: { findInput = $0 }))
                     .textFieldStyle(.plain).focused($findFocused)
                     .accessibilityIdentifier("document-find")
                     .onSubmit { moveFind(1) }
                     .onExitCommand(perform: closeFind)
                     .onAppear { findFocused = true }
                     .task(id: findInput) {
+                        let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        findPending = !term.isEmpty && search != term
+                        guard !term.isEmpty else { search = ""; return }
+                        guard findPending else { return }
                         do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-                        guard !Task.isCancelled, finding,
-                              findInput.trimmingCharacters(in: .whitespacesAndNewlines) != search else { return }
+                        let pages = deck.slides
+                        let work = Task.detached(priority: .userInitiated) {
+                            try SlideDirectory.scan(pages, term: term)
+                        }
+                        let result = await withTaskCancellationHandler {
+                            try? await work.value
+                        } onCancel: { work.cancel() }
+                        guard !Task.isCancelled, finding, let result,
+                              findInput.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+                        if pages == deck.slides { directory.install(result, pages: pages, term: term) }
+                        search = term
+                        findPending = false
                         moveFind(0)
                     }
                 if !findInput.isEmpty {
@@ -799,14 +816,14 @@ struct EditorView: View {
             .font(.system(size: 18)).padding(.horizontal, 14).frame(height: 40)
             .background(Color(nsColor: .textBackgroundColor), in: Capsule())
             .overlay(Capsule().strokeBorder(findFocused ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: findFocused ? 2.5 : 1))
-            Text(search.isEmpty ? "" : matches.isEmpty ? "未找到" : "\((position ?? -1) + 1) / \(matches.count) 页")
+            Text(findPending ? "查找中…" : search.isEmpty ? "" : matches.isEmpty ? "未找到" : "\((position ?? -1) + 1) / \(matches.count) 页")
                 .monospacedDigit().foregroundStyle(.secondary).fixedSize()
             HStack(spacing: 12) {
                 Button { moveFind(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 32) }
                     .help("上一匹配页（⇧⌘G）").accessibilityLabel("上一匹配页")
                 Button { moveFind(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 32) }
                     .help("下一匹配页（⌘G）").accessibilityLabel("下一匹配页")
-            }.font(.title3).disabled(matches.isEmpty)
+            }.font(.title3).disabled(findPending || matches.isEmpty)
             Divider().frame(height: 24)
             Menu {
                 Button("查找与替换…") { closeFind(); classroomSheet = .replace }
@@ -882,7 +899,7 @@ struct EditorView: View {
                         let snippet = Text(hit.field + " · " + hit.before)
                             + Text(hit.match).bold().foregroundColor(.accentColor)
                             + Text(hit.after)
-                        snippet.font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        snippet.font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
                     }
                 }
                 .padding(6)
@@ -2781,7 +2798,7 @@ struct EditorView: View {
 
     private var sidebarContext: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let chapter = sidebarVisibleChapter.flatMap({ id in deck.slides.first { $0.id == id } }) ?? (slide.section.isEmpty ? nil : slide),
+            if !finding, let chapter = sidebarVisibleChapter.flatMap({ id in deck.slides.first { $0.id == id } }) ?? (slide.section.isEmpty ? nil : slide),
                !chapter.section.isEmpty {
                 Label(chapter.section, systemImage: "rectangle.split.3x1").lineLimit(1)
             }
@@ -2808,28 +2825,46 @@ struct EditorView: View {
 
     private var sidebarList: some View {
         ScrollViewReader { scroll in
-            List {
-                ForEach(visibleSlides) { row in
-                    slideRow(row).id(row.id).background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: SidebarRowPositions.self,
-                                                   value: [row.id: geometry.frame(in: .named("sidebar-viewport")).minY])
-                        }.allowsHitTesting(false)
+            // Variable-height search snippets must not invalidate an AppKit outline
+            // row while the window is already updating constraints.
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 8) {
+                    ForEach(visibleSlides) { row in
+                        slideRow(row).id(row.id).background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: SidebarRowPositions.self,
+                                                       value: [row.id: geometry.frame(in: .named("sidebar-viewport")).minY])
+                            }.allowsHitTesting(false)
+                        }
                     }
-                }.onMove(perform: canReorderRows ? reorder : nil)
+                    if canReorderRows, let last = deck.slides.last {
+                        Color.clear.frame(height: 14).contentShape(Rectangle())
+                            .onDrop(of: [classroomSlideDragType], delegate: ClassroomDropHandler(entered: { inside in
+                                pageDropTarget = inside ? last.id : nil
+                                pageDropAfter = inside
+                            }, dropped: { dropPage(before: last.id, after: true) }))
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
             }
-            .listStyle(.sidebar)
             .coordinateSpace(name: "sidebar-viewport")
             .accessibilityIdentifier("sidebar-list")
             .onScrollPhaseChange { _, phase in scrollingCards = phase == .decelerating || phase == .animating }
             .onPreferenceChange(SidebarRowPositions.self) { positions in
+                guard !finding else { return }
                 let visible = positions.filter { $0.value >= -8 }.min { $0.value < $1.value }?.key
-                sidebarVisibleChapter = visible
+                if sidebarVisibleChapter != visible { sidebarVisibleChapter = visible }
             }
             .overlay(alignment: .top) { if draggingPage != nil { scrollEdge(.top, using: scroll) } }
             .overlay(alignment: .bottom) { if draggingPage != nil { scrollEdge(.bottom, using: scroll) } }
-            .onChange(of: pageToReveal) { _, target in
-                guard let target else { return }
+            .task(id: pageToReveal) {
+                guard let target = pageToReveal else { return }
+                await Task.yield()
+                guard !Task.isCancelled, pageToReveal == target,
+                      filteredSlides.contains(where: { $0.id == target }) else {
+                    if !Task.isCancelled, pageToReveal == target { pageToReveal = nil }
+                    return
+                }
                 if let range = sectionRange(target) {
                     let header = deck.slides[range.lowerBound].id
                     if header != target, collapsedSections.remove(header) != nil { return }

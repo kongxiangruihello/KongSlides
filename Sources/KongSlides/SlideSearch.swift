@@ -62,6 +62,24 @@ final class SlideDirectory {
         hits.removeAll(keepingCapacity: true)
     }
 
+    // The worker only reads a value snapshot. The live index stays on the editor thread.
+    static func scan(_ pages: [Slide], term: String) throws -> [UUID: SlideSearchHit] {
+        var found: [UUID: SlideSearchHit] = [:]
+        for page in pages {
+            try Task.checkCancellation()
+            if let hit = SlideSearchHit.first(on: page, query: term) { found[page.id] = hit }
+        }
+        return found
+    }
+
+    func install(_ found: [UUID: SlideSearchHit], pages: [Slide], term: String) {
+        update(pages)
+        query = term
+        hits = found
+        selectedFilter = .all
+        results = pages.filter { found[$0.id] != nil }
+    }
+
     func position(_ id: UUID?, in slides: [Slide]) -> Int? {
         update(slides)
         return id.flatMap { positions[$0] }
