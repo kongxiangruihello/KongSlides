@@ -2482,7 +2482,7 @@ struct EditorView: View {
 
     private func startClassroomShow(_ show: ClassroomShow? = nil, fromCurrent: Bool = false) {
         let sourceID = documentIdentity
-        let resume = fromCurrent ? nil : deck.classroomReview?.resumePage
+        let resume = fromCurrent ? session.activePageID : deck.classroomReview?.resumePage
         let start = resume.flatMap { page in deck.slides.firstIndex { $0.id == page } } ?? index
         previewPlayback.stop()
         if !presenter.start(deck: deck, at: start, show: show, onReview: { review in

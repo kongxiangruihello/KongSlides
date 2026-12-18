@@ -235,12 +235,19 @@ struct KongSlidesHome: View {
                     }
                 }
             } label: {
+                Label("新建课件", systemImage: "plus")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: 122, height: 36)
+            .overlay {
                 HStack(spacing: 7) {
                     Image(systemName: "plus")
                     Text("新建课件")
                     Image(systemName: "chevron.down").font(.caption)
-                }.padding(.horizontal, 14).frame(height: 36).foregroundStyle(.white).background(ink, in: .rect(cornerRadius: 8))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(session.opening)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(.white).background(ink, in: .rect(cornerRadius: 8))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }.disabled(session.opening)
             Menu {
                 if session.hasDocument {
                     Button("放映前检查") { session.requestHomeAction(.preflight) }
@@ -446,6 +453,17 @@ struct KongSlidesHome: View {
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ink.opacity(0.12)))
     }
 
+    private func shortDate(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let time = String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+        if calendar.isDateInToday(date) { return "今天 " + time }
+        if calendar.isDateInYesterday(date) { return "昨天 " + time }
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        if calendar.isDate(date, equalTo: Date(), toGranularity: .year) { return "\(month)月\(day)日" }
+        return "\(calendar.component(.year, from: date))/\(month)/\(day)"
+    }
+
     private func fileCard(_ url: URL, favorite: Bool) -> some View {
         let item = session.homeLibrary.previews[url.path]
         let name = url.deletingPathExtension().lastPathComponent
@@ -463,8 +481,8 @@ struct KongSlidesHome: View {
                         if missing {
                             Text("文件位置已变").foregroundStyle(red)
                         } else {
-                            Text([modified?.formatted(date: .abbreviated, time: .shortened),
-                                  item.map { String($0.total) + " 页" }, url.pathExtension.uppercased()]
+                            Text([modified.map(shortDate),
+                                  item.map { String($0.total) + " 页" }, listMode || item == nil ? url.pathExtension.uppercased() : nil]
                                 .compactMap { $0 }.joined(separator: " · "))
                                 .font(.system(size: 12)).lineLimit(1).foregroundStyle(.secondary)
                         }
