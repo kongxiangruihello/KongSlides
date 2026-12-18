@@ -8,6 +8,33 @@ struct PowerPointGroup {
     var scaleY = 1.0
     var offsetX = 0.0
     var offsetY = 0.0
+    struct Pose {
+        var x, y, angle: Double
+        var horizontal, vertical: Bool
+    }
+    var poses = [Pose]()
+
+    func orient(_ item: inout SlideObject, unit: Double) {
+        guard !poses.isEmpty else { return }
+        var style = item.pictureAppearance ?? .init()
+        var x = item.x + item.width / 2, y = item.y + item.height / 2
+        for group in poses.reversed() {
+            let cx = group.x * unit, cy = group.y * unit
+            let dx = (x - cx) * (group.horizontal ? -1.0 : 1.0)
+            let dy = (y - cy) * (group.vertical ? -1.0 : 1.0)
+            let radians = group.angle * .pi / 180
+            x = cx + dx * cos(radians) - dy * sin(radians)
+            y = cy + dx * sin(radians) + dy * cos(radians)
+            let reversed = group.horizontal != group.vertical
+            style.angle = (group.angle + (reversed ? -style.angle : style.angle)).truncatingRemainder(dividingBy: 360)
+            style.flipHorizontal = style.flipHorizontal != group.horizontal
+            style.flipVertical = style.flipVertical != group.vertical
+        }
+        guard abs(x - item.width / 2) <= 10000, abs(y - item.height / 2) <= 10000 else { return }
+        item.x = x - item.width / 2
+        item.y = y - item.height / 2
+        item.pictureAppearance = style
+    }
 
     var textScale: Double { min(scaleX, scaleY) }
 
@@ -41,7 +68,14 @@ struct PowerPointGroup {
         let tx = offsetX + scaleX * x - sx * childX
         let ty = offsetY + scaleY * y - sy * childY
         guard (1e-10...1e10).contains(sx), (1e-10...1e10).contains(sy), tx.isFinite, ty.isFinite else { return nil }
-        return Self(scaleX: sx, scaleY: sy, offsetX: tx, offsetY: ty)
+        var next = Self(scaleX: sx, scaleY: sy, offsetX: tx, offsetY: ty, poses: poses)
+        if transform.hasPowerPointReorientation {
+            let angle = ((transform.number("rot") ?? 0) / 60000).truncatingRemainder(dividingBy: 360)
+            next.poses.append(Pose(x: offsetX + scaleX * (x + width / 2), y: offsetY + scaleY * (y + height / 2),
+                                   angle: angle, horizontal: transform.powerPointFlag("flipH"),
+                                   vertical: transform.powerPointFlag("flipV")))
+        }
+        return next
     }
 
     static func objects(in tree: XMLElement, report: (ImportDiagnostic.Kind, String) -> Void) throws
@@ -73,9 +107,6 @@ struct PowerPointGroup {
                         report(.geometry, "组合「\(label)」的定位信息不完整，子对象按原有局部坐标导入。")
                         try visit(child, coordinates: coordinates, depth: depth + 1, group: group)
                         continue
-                    }
-                    if transform.hasPowerPointReorientation {
-                        report(.geometry, "组合「\(label)」的整体旋转或翻转未保留。")
                     }
                     let horizontal = next.scaleX / coordinates.scaleX
                     let vertical = next.scaleY / coordinates.scaleY

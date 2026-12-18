@@ -199,11 +199,16 @@ final class DeckTests: XCTestCase {
         let picture = try XCTUnwrap(slide.objects.first)
         let editable = try XCTUnwrap(slide.objects.last)
         XCTAssertEqual(picture.frame, CGRect(x: 120, y: 120, width: 100, height: 60))
-        XCTAssertEqual(editable.frame, CGRect(x: 170, y: 180, width: 120, height: 45))
+        // Rotate the former center (230, 202.5) around the parent center (260, 210).
+        XCTAssertEqual(editable.frame.midX, 260 - 30 * cos(Double.pi / 6) + 3.75, accuracy: 0.001)
+        XCTAssertEqual(editable.frame.midY, 210 - 15 - 7.5 * cos(Double.pi / 6), accuracy: 0.001)
+        XCTAssertEqual(editable.frame.size, CGSize(width: 120, height: 45))
+        XCTAssertEqual(editable.pictureAppearance?.angle, 30)
+        XCTAssertEqual(editable.sourceGroups, ["20", "21"])
         XCTAssertEqual(editable.text, text.text)
         XCTAssertEqual(editable.fontSize, 24)
         XCTAssertEqual(deck.images.values.first, png)
-        XCTAssertEqual(slide.importReport?.diagnostics.map(\.detail), ["组合「内层组合」的整体旋转或翻转未保留。"])
+        XCTAssertEqual(slide.importReport?.diagnostics.count, 0)
     }
 
     func testPowerPointMasterAndLayoutDecorationsRespectSourceAndLayerOrder() throws {

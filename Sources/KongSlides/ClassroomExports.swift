@@ -27,7 +27,7 @@ enum ClassroomExport {
         do {
             let actual = try PowerPoint.read(url, prepareImage: { $0 }).deck
             let summary = actual.slides.count == expected.slides.count
-                ? "页数和正文结构已回读核对。"
+                ? "页数、内容与主要版式属性已回读核对。"
                 : "页数有差异：原有 \(expected.slides.count)，读回 \(actual.slides.count)。"
             func kinds(_ slide: Slide) -> [SlideObject.Kind: Int] {
                 Dictionary(grouping: slide.objects.filter { $0.decorationSource == nil }, by: \.kind).mapValues(\.count)
@@ -55,6 +55,35 @@ enum ClassroomExport {
                 let restored = after.compactMap { $0.imageID.flatMap { actual.images[$0] } }
                 if images != restored { flags.append("图片或资源关系") }
                 if before.compactMap(\.movie) != after.compactMap(\.movie) { flags.append("视频或资源关系") }
+                if pages.0.background.uppercased() != pages.1.background.uppercased() || pages.0.gradient != pages.1.gradient {
+                    flags.append("页面背景")
+                }
+                var moved = false, typography = false, effects = false
+                for (a, b) in zip(before, after) where a.kind == b.kind {
+                    if abs(a.x - b.x) > 0.1 || abs(a.y - b.y) > 0.1 ||
+                        abs(a.width - b.width) > 0.1 || abs(a.height - b.height) > 0.1 { moved = true }
+                    if a.kind == .text {
+                        if abs(a.fontSize - b.fontSize) > 0.05 || a.bold != b.bold ||
+                            a.color.uppercased() != b.color.uppercased() || a.textLayout?.anchor != b.textLayout?.anchor ||
+                            (a.textLayout?.fontName != nil && a.textLayout?.fontName != b.textLayout?.fontName) {
+                            typography = true
+                        }
+                        if let layout = a.textLayout {
+                            for (lhs, rhs) in zip(layout.paragraphs, b.textLayout?.paragraphs ?? []) {
+                                if lhs.alignment != rhs.alignment || lhs.bullet != rhs.bullet ||
+                                    abs(lhs.left - rhs.left) > 0.1 || abs(lhs.firstLine - rhs.firstLine) > 0.1 ||
+                                    abs(lhs.before - rhs.before) > 0.05 || abs(lhs.after - rhs.after) > 0.05 ||
+                                    abs((lhs.lineHeight ?? 0) - (rhs.lineHeight ?? 0)) > 0.05 ||
+                                    abs((lhs.lineMultiple ?? 0) - (rhs.lineMultiple ?? 0)) > 0.001 { typography = true }
+                            }
+                        }
+                    }
+                    if a.pictureCrop != b.pictureCrop || a.pictureAppearance != b.pictureAppearance ||
+                        a.presetShape != b.presetShape || a.outline != b.outline { effects = true }
+                }
+                if moved { flags.append("位置或尺寸") }
+                if typography { flags.append("字体或段落") }
+                if effects { flags.append("裁剪、旋转或形状") }
                 if !flags.isEmpty {
                     differences.append(.init(id: pages.0.id, number: index + 1, detail: flags.joined(separator: "、")))
                 }
@@ -134,7 +163,7 @@ struct ExportReceiptView: View {
                         }
                     }.frame(maxHeight: 228)
                 } else if audit.checkedPages != nil {
-                    Text("讲稿、备用页和可编辑对象数量一致。").foregroundStyle(.secondary)
+                    Text("已核对的内容和版式属性未发现差异。").foregroundStyle(.secondary)
                 }
             }
             if !receipt.report.isEmpty {

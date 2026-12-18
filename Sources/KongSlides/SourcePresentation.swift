@@ -83,7 +83,22 @@ struct SourcePresentation {
         }
         if old.objects != new.objects {
             let (path, doc, tree) = try read(old.sourcePart)
-            guard old.objects.map(\.id) == new.objects.map(\.id) else { throw unsupported }
+            guard old.objects.map(\.id) == new.objects.prefix(old.objects.count).map(\.id) else { throw unsupported }
+            if new.objects.count > old.objects.count {
+                let ids = try tree.nodes(forXPath: ".//*[local-name()='cNvPr']/@id")
+                var next = ids.compactMap { $0.stringValue.flatMap(Int.init) }.max() ?? 1
+                guard next < 1_000_000_000, doc.rootElement()?.namespace(forPrefix: "p") != nil,
+                      doc.rootElement()?.namespace(forPrefix: "a") != nil else { throw unsupported }
+                for extra in new.objects.dropFirst(old.objects.count) {
+                    guard extra.groupID == nil, extra.kind == .text || extra.kind == .rectangle else { throw unsupported }
+                    next += 1
+                    let source = extra.kind == .text ? PowerPoint.textBox(extra, id: next) : PowerPoint.rectangle(extra, id: next)
+                    let wrapped = "<root xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\(source)</root>"
+                    guard let inserted = try xml(Data(wrapped.utf8)).rootElement()?.child("sp")?.copy() as? XMLElement else { throw unsupported }
+                    if let tail = tree.child("extLst") { tree.insertChild(inserted, at: tail.index) }
+                    else { tree.addChild(inserted) }
+                }
+            }
             let shapes = try PowerPointGroup.objects(in: tree) { _, _ in }
             for (a, b) in Swift.zip(old.objects, new.objects) where a != b {
                 guard let id = a.sourceShapeID, a.decorationSource == nil, a.sourcePreview != true,
@@ -122,7 +137,9 @@ struct SourcePresentation {
                 }
                 guard expected == b else { throw unsupported }
             }
-            edits[path] = doc.xmlData
+            let saved = doc.xmlData
+            guard try xml(saved).rootElement() != nil else { throw unsupported }
+            edits[path] = saved
             check.objects = new.objects
         }
         // Editor-only navigation metadata has no corresponding slide XML.
@@ -135,6 +152,7 @@ struct SourcePresentation {
 
     func write(_ deck: Deck, to destination: URL) throws -> Int {
         try validateDestination(destination)
+        _ = try deck.validated()
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         guard NativeDocumentStamp(at: url) == stamp, let zip = PowerPointZipIndex(url: url), zip.canPreserve else {

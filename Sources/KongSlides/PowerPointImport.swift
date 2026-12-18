@@ -210,6 +210,7 @@ extension PowerPoint {
                 }
                 func append(_ object: SlideObject) {
                     var editable = object
+                    coordinates.orient(&editable, unit: factor)
                     editable.decorationSource = layer.source
                     editable.groupID = group
                     editable.sourceShapeID = element.powerPointObjectID

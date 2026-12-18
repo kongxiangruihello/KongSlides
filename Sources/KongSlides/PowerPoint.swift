@@ -236,7 +236,7 @@ enum PowerPoint {
         """
     }
 
-    private static func rectangle(_ object: SlideObject, id: Int) -> String {
+    static func rectangle(_ object: SlideObject, id: Int) -> String {
         """
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Rectangle \(id)"/>
         <p:cNvSpPr/><p:nvPr/></p:nvSpPr>
