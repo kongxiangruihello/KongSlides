@@ -27,6 +27,11 @@ final class LargeDeckWorkflowTests: XCTestCase {
         slides[2299].hiddenInShow = true
         slides[2299].citation = SlideCitation(quotation: "学而时习之", commentary: "孔子", source: "论语")
         let directory = SlideDirectory()
+        slides[1].section = "导论"
+        slides[2].section = "导论"
+        XCTAssertEqual(directory.chapterStarts(in: slides).map(\.id), [slides[1].id])
+        slides[2].section = "正文"
+        XCTAssertEqual(directory.chapterStarts(in: slides).map(\.id), [slides[1].id, slides[2].id])
         let matches = directory.matching(slides, filter: .all, search: "孔子")
         XCTAssertEqual(matches.map { $0.id }, [slides[1].id, slides[2299].id])
         XCTAssertEqual(FindPage.target(in: matches, current: slides[1].id, direction: -1), slides[2299].id)

@@ -38,6 +38,7 @@ struct SlideSearchHit {
 // can take the shared-storage fast path between edits.
 final class SlideDirectory {
     private var pages = [Slide]()
+    private var chapters: [Slide] = []
     private var positions = [UUID: Int]()
     private var fields = [UUID: String]()
     private var query: String?
@@ -49,9 +50,13 @@ final class SlideDirectory {
         guard pages != slides else { return }
         var next = [UUID: Int]()
         next.reserveCapacity(slides.count)
+        chapters.removeAll(keepingCapacity: true)
         for (offset, page) in slides.enumerated() {
             if let old = positions[page.id], pages[old] != page { fields[page.id] = nil }
             next[page.id] = offset
+            if !page.section.isEmpty && (offset == 0 || slides[offset - 1].section != page.section) {
+                chapters.append(page)
+            }
         }
         for id in positions.keys where next[id] == nil { fields[id] = nil }
         positions = next
@@ -78,6 +83,11 @@ final class SlideDirectory {
         hits = found
         selectedFilter = .all
         results = pages.filter { found[$0.id] != nil }
+    }
+
+    func chapterStarts(in slides: [Slide]) -> [Slide] {
+        update(slides)
+        return chapters
     }
 
     func position(_ id: UUID?, in slides: [Slide]) -> Int? {

@@ -14,8 +14,10 @@ final class EditorWindowTests: XCTestCase {
         pages[2299].speakerNotes = "末页独有"
         pages[1].section = "章标题"
         XCTAssertTrue(editor.replace(with: Deck(slides: pages)))
+        let start = OpenTiming.now
         controller.showEditor()
         try await Task.sleep(for: .milliseconds(350))
+        print("2300-window initial layout", OpenTiming.now - start)
         editor.findRequest = UUID()
         try await Task.sleep(for: .milliseconds(300))
         func waitForPage(_ n: Int) async throws {
@@ -24,6 +26,7 @@ final class EditorWindowTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(40))
             }
             window.contentView?.layoutSubtreeIfNeeded()
+            print("2300-window reached", n, OpenTiming.now - start)
             XCTAssertEqual(editor.activePageID, pages[n - 1].id)
         }
         editor.findText = "末页独有"
