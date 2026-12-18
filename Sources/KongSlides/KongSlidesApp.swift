@@ -2881,10 +2881,10 @@ final class ImportProgress {
 }
 
 extension PowerPoint {
-    static func readForEditor(_ url: URL, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
+    static func readForEditor(_ url: URL, coverOnly: Bool = false, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                               imageTime: ((Double) -> Void)? = nil,
                               progress: ((Int, Int) -> Void)? = nil) throws -> ImportedDeck {
-        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, firstPage: firstPage) { data in
+        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, firstPage: firstPage) { data in
             let start = OpenTiming.now
             defer { imageTime?(OpenTiming.now - start) }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

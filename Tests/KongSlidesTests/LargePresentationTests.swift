@@ -7,12 +7,47 @@ final class LargePresentationTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString).appendingPathExtension("pptx")
         defer { try? FileManager.default.removeItem(at: url) }
-        let slides = (1...501).map { Slide.titleSlide("第 \($0) 页", subtitle: "课堂") }
+        let slides = (1...2300).map { Slide.titleSlide("第 \($0) 页", subtitle: "课堂") }
         try PowerPoint.write(Deck(slides: slides), to: url)
-        let deck = try PowerPoint.read(url, prepareImage: { $0 }).deck
-        XCTAssertEqual(deck.slides.count, 501)
-        XCTAssertEqual(deck.slides.last?.importReport?.sourcePage, 501)
-        XCTAssertTrue(deck.slides.last?.objects.contains { $0.text == "第 501 页" } == true)
+        var previewPages: [Int] = []
+        let cover = try PowerPoint.read(url, progress: { page, _ in previewPages.append(page) },
+                                        coverOnly: true, prepareImage: { $0 })
+        XCTAssertEqual(cover.totalPages, 2300)
+        XCTAssertEqual(cover.deck.slides.count, 1)
+        XCTAssertEqual(previewPages, [0, 1])
+        var checks: [String: Int] = [:]
+        let start = ProcessInfo.processInfo.systemUptime
+        let deck = try PowerPoint.read(url, fontAvailable: { name in
+            checks[name, default: 0] += 1
+            return false
+        }, prepareImage: { $0 }).deck
+        print("2300-page PPTX import seconds", ProcessInfo.processInfo.systemUptime - start)
+        XCTAssertFalse(checks.isEmpty)
+        XCTAssertTrue(checks.values.allSatisfy { $0 == 1 })
+        XCTAssertEqual(deck.slides.map { $0.importReport?.sourcePage }, (1...2300).map { Optional($0) })
+        XCTAssertEqual(cover.deck.slides.first?.title, deck.slides.first?.title)
+        XCTAssertEqual(deck.slides.count, 2300)
+        XCTAssertEqual(deck.slides.last?.importReport?.sourcePage, 2300)
+        XCTAssertTrue(deck.slides.last?.objects.contains { $0.text == "第 2300 页" } == true)
+    }
+
+    func testThemeFontsFollowLanguageAndLayoutChanges() throws {
+        var context = PowerPointLayout()
+        context.theme = try XMLElement(xmlString: """
+        <theme><themeElements><fontScheme>
+          <majorFont><latin typeface="Title"/></majorFont>
+          <minorFont><ea typeface="Fallback"/><font script="Hans" typeface="SC"/>
+          <font script="Hant" typeface="TC"/></minorFont>
+        </fontScheme></themeElements></theme>
+        """)
+        let title = try XMLElement(xmlString: "<rPr><latin typeface='+mj-lt'/></rPr>")
+        let simplified = try XMLElement(xmlString: "<rPr lang='zh-CN'><ea typeface='+mn-ea'/></rPr>")
+        let traditional = try XMLElement(xmlString: "<rPr lang='zh-TW'><ea typeface='+mn-ea'/></rPr>")
+        XCTAssertEqual(context.font([title], text: "Title"), "Title")
+        XCTAssertEqual(context.font([simplified], text: "课件"), "SC")
+        XCTAssertEqual(context.font([traditional], text: "課件"), "TC")
+        context.theme = nil
+        XCTAssertNil(context.font([simplified], text: "课件"))
     }
 
     func testImportLimits() {
