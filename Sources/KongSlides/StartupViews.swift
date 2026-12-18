@@ -47,26 +47,79 @@ struct KongSlidesHome: View {
     @State private var recovery = false
     @State private var selection: HomeFileSelection?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            header
-            if let path = session.homeLibrary.lastEdited, let item = session.homeLibrary.previews[path] {
-                resumeCard(path: path, item: item)
-            }
-            if session.opening { loading }
-            TextField("搜索收藏和最近打开的课件", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("kongslides-home-search")
-            HStack(alignment: .top, spacing: 18) {
-                favoritesPanel
-                collection("最近打开", icon: "clock", urls: session.recentURLs,
-                           empty: "打开过的课件会显示在这里。")
+    private enum Place: Hashable { case home, recent, favorites, group(UUID) }
+    @State private var place: Place = .home
+    @State private var settings = false
+    @AppStorage("studyHomeList") private var listMode = false
+    @AppStorage("studyHomeSnapshots") private var showSnapshots = true
+    @FocusState private var searchFocused: Bool
+    private let ink = Color(red: 0.105, green: 0.16, blue: 0.27)
+    private let red = Color(red: 0.62, green: 0.21, blue: 0.14)
+    private func heading(_ size: CGFloat) -> Font { .custom("Songti SC", size: size).weight(.bold) }
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var title: String {
+        if !term.isEmpty { return "搜索结果" }
+        switch place {
+        case .home, .recent: return "最近打开"
+        case .favorites: return "我的收藏"
+        case .group(let id): return session.homeLibrary.groups.first { $0.id == id }?.name ?? "收藏分组"
+        }
+    }
+
+    private var files: [URL] {
+        if !term.isEmpty {
+            var seen = Set<String>()
+            return (session.recentURLs + session.favoriteURLs).filter { url in
+                guard seen.insert(url.path).inserted else { return false }
+                let item = session.homeLibrary.previews[url.path]
+                return [url.lastPathComponent, item?.title ?? "", item?.section ?? ""]
+                    .contains { $0.localizedCaseInsensitiveContains(term) }
             }
         }
-        .padding(26)
-        .frame(maxWidth: 1180, maxHeight: .infinity, alignment: .top)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        switch place {
+        case .home, .recent: return session.recentURLs
+        case .favorites: return session.favoriteURLs
+        case .group(let id): return session.homeLibrary.favorites.filter { $0.group == id }.map(\.url)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(spacing: 0) {
+                tools
+                Divider()
+                if session.opening { loading.padding(.horizontal, 22).padding(.vertical, 8) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if place == .home && term.isEmpty { banner }
+                        library
+                    }
+                    .frame(maxWidth: 1480, alignment: .topLeading)
+                    .padding(22).frame(maxWidth: .infinity)
+                }
+                .id(place)
+            }
+        }
+        .foregroundStyle(ink).tint(ink)
+        .background(Color(red: 0.995, green: 0.991, blue: 0.982))
+        .environment(\.colorScheme, .light)
+        .onChange(of: session.findRequest) { searchFocused = true }
+        .sheet(isPresented: $settings) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("首页设置").font(heading(23))
+                Toggle("显示课件快照", isOn: $showSnapshots)
+                Toggle("用列表显示课件", isOn: $listMode)
+                Divider()
+                HStack {
+                    Text("KongSlides " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("完成") { settings = false }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(26).frame(width: 360)
+        }
         .accessibilityIdentifier("kongslides-home")
         .dropDestination(for: URL.self) { urls, _ in
             guard urls.count == 1, let url = urls.first, url.isFileURL,
@@ -93,164 +146,185 @@ struct KongSlidesHome: View {
         } message: { Text(session.error ?? "") }
     }
 
-    private var header: some View {
-        HStack(spacing: 20) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable().frame(width: 65, height: 65).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("KongOffice")
-                    .font(.caption.weight(.semibold)).tracking(2)
-                    .foregroundStyle(.white.opacity(0.8))
-                Text("KongSlides").font(.system(size: 34, weight: .semibold))
-                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                    Text(version).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                }
-            }
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
-                if session.hasDocument {
-                    Button("继续编辑") { session.continueEditing() }
-                        .tint(.white.opacity(0.16))
-                }
-                Button {
-                    session.chooseFile()
-                } label: {
-                    Label("打开课件…", systemImage: "folder")
-                }
-                .tint(.white.opacity(0.16))
-                Menu {
-                    Button("空白课件") { session.newDeck() }
-                    let templates = TeachingTemplate.builtIns + TeachingTemplateStore.shared.items
-                    ForEach(templates) { template in
-                        Button(template.name) {
-                            let deck = Deck(slides: [template.slide], images: template.images, canvas: template.canvas)
-                            session.replace(with: deck, markEdited: true)
-                        }
-                    }
-                } label: {
-                    Label("新建课件", systemImage: "plus.rectangle")
-                }
-                .tint(.white.opacity(0.16))
-                Menu {
-                    Button("恢复课件…") {
-                        _ = RecoverySession.shared.shouldOffer()
-                        recovery = true
-                    }
-                    if session.hasDocument {
-                        Menu("当前课件的课前准备") {
-                            Button("放映前检查") { session.requestHomeAction(.preflight) }
-                            Button("双屏排练并计时") { session.requestHomeAction(.rehearsal) }
-                            Button("导出离线授课包…") { session.requestHomeAction(.classroomPackage) }
-                        }
-                    }
-                    Button("导出首页备份…") { backupHome() }
-                    Button("导入首页备份…") { restoreHome() }
-                    Button("定位缺失收藏…") {
-                        if let missing = session.favoriteURLs.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
-                            locate(missing)
-                        }
-                    }.disabled(!session.favoriteURLs.contains { !FileManager.default.fileExists(atPath: $0.path) })
-                    Button("清除最近打开") { session.clearRecent() }.disabled(session.recentURLs.isEmpty)
-                } label: {
-                    Image(systemName: "ellipsis.circle").accessibilityLabel("更多课件操作")
-                }.fixedSize()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(session.opening)
-        }
-        .foregroundStyle(.white)
-        .padding(23)
-        .background(
-            LinearGradient(colors: [Color(red: 0.09, green: 0.17, blue: 0.36),
-                                    Color(red: 0.16, green: 0.35, blue: 0.75)],
-                           startPoint: .leading, endPoint: .trailing),
-            in: .rect(cornerRadius: 18)
-        )
+    private func nav(_ label: String, _ icon: String, _ destination: Place) -> some View {
+        Button {
+            query = ""
+            place = destination
+            searchFocused = false
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 21)
+                Text(label).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }.font(.system(size: 15, weight: place == destination ? .semibold : .regular))
+                .padding(.horizontal, 13).frame(height: 42)
+                .background(ink.opacity(place == destination && term.isEmpty ? 0.115 : 0), in: .rect(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(label)
     }
 
-    private func resumeCard(path: String, item: HomeLibrary.Preview) -> some View {
-        let file = URL(fileURLWithPath: path)
-        return HStack(spacing: 12) {
-            HomeCover(data: item.thumbnailPNG).frame(width: 104, height: 60)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(file.deletingPathExtension().lastPathComponent).font(.headline).lineLimit(1)
-                Text([item.section, "第 \(item.page) / \(item.total) 页"].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                if item.pendingRepairs > 0 || item.preflightPages != nil {
-                    Text("导入待修复 \(item.pendingRepairs) 页" + (item.preflightPages.map { " · 上次检查 \($0) 页待核对" } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: "book.fill").font(.system(size: 21))
+                    .foregroundStyle(Color(red: 0.98, green: 0.91, blue: 0.76))
+                    .frame(width: 42, height: 42).background(ink, in: .rect(cornerRadius: 10))
+                Text("KongSlides").font(.system(size: 25, weight: .bold, design: .serif)).lineLimit(1).minimumScaleFactor(0.8)
+            }.padding(.horizontal, 10).padding(.top, 23).padding(.bottom, 24)
+            nav("首页", "house", .home)
+            nav("最近打开", "clock", .recent)
+            nav("我的收藏", "star", .favorites)
+            Divider().padding(12)
+            HStack {
+                Text("收藏分组").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button(action: addGroup) { Image(systemName: "plus") }.buttonStyle(.plain).help("新建收藏分组")
+            }.foregroundStyle(.secondary).padding(.horizontal, 14).padding(.bottom, 7)
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(session.homeLibrary.groups) { group in
+                        nav(group.name, "folder", .group(group.id))
+                            .dropDestination(for: String.self) { paths, _ in
+                                guard let path = paths.first, session.homeLibrary.favorites.contains(where: { $0.path == path }) else { return false }
+                                setGroup(group.id, for: URL(fileURLWithPath: path))
+                                return true
+                            }
+                    }
                 }
             }
-            Spacer()
+            Divider().padding(.horizontal, 10)
+            Button { _ = RecoverySession.shared.shouldOffer(); recovery = true } label: {
+                Label("恢复课件", systemImage: "clock.arrow.circlepath")
+            }.padding(.leading, 13).frame(height: 38).disabled(session.opening)
+            Button { settings = true } label: { Label("设置", systemImage: "gearshape") }.padding(.leading, 13).frame(height: 38)
+        }
+        .buttonStyle(.plain).font(.system(size: 15))
+        .padding(.horizontal, 12).padding(.bottom, 15).frame(width: 224)
+        .background(Color(red: 0.957, green: 0.952, blue: 0.941))
+    }
+
+    private var tools: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                TextField("搜索课件", text: $query).textFieldStyle(.plain)
+                    .focused($searchFocused).accessibilityIdentifier("kongslides-home-search")
+                    .onExitCommand { query = ""; searchFocused = false }
+                if query.isEmpty { Text("⌘F").font(.callout) }
+                else { Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
+            }
+            .font(.system(size: 15)).foregroundStyle(ink.opacity(0.78))
+            .padding(.horizontal, 12).frame(minWidth: 170, maxWidth: 435, minHeight: 36)
+            .background(ink.opacity(0.035), in: .rect(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(ink.opacity(searchFocused ? 0.6 : 0.15)))
+            Spacer(minLength: 0)
             if session.hasDocument {
-                Menu("课前准备") {
+                Button("继续编辑") { session.continueEditing() }.buttonStyle(.plain).disabled(session.opening)
+            }
+            Button { session.chooseFile() } label: {
+                Label("打开课件", systemImage: "folder").padding(.horizontal, 14).frame(height: 36)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(ink.opacity(0.32)))
+            }.buttonStyle(.plain).disabled(session.opening)
+            Menu {
+                Button("空白课件") { session.newDeck() }
+                Divider()
+                ForEach(TeachingTemplate.builtIns + TeachingTemplateStore.shared.items) { template in
+                    Button(template.name) {
+                        let deck = Deck(slides: [template.slide], images: template.images, canvas: template.canvas)
+                        session.replace(with: deck, markEdited: true)
+                    }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "plus")
+                    Text("新建课件")
+                    Image(systemName: "chevron.down").font(.caption)
+                }.padding(.horizontal, 14).frame(height: 36).foregroundStyle(.white).background(ink, in: .rect(cornerRadius: 8))
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(session.opening)
+            Menu {
+                if session.hasDocument {
                     Button("放映前检查") { session.requestHomeAction(.preflight) }
                     Button("双屏排练并计时") { session.requestHomeAction(.rehearsal) }
                     Button("导出离线授课包…") { session.requestHomeAction(.classroomPackage) }
-                }.disabled(session.opening)
-            }
-            Button("接着备课") { session.open(file) }.disabled(session.opening)
-        }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+                    Divider()
+                }
+                Button("导出首页备份…", action: backupHome)
+                Button("导入首页备份…", action: restoreHome)
+                if let missing = session.favoriteURLs.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
+                    Button("定位缺失收藏…") { locate(missing) }
+                }
+                Button("清除最近打开") { session.clearRecent() }.disabled(session.recentURLs.isEmpty)
+            } label: { Image(systemName: "ellipsis").frame(width: 24, height: 28) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(session.opening)
+            .accessibilityLabel("更多课件操作")
+        }.font(.system(size: 14, weight: .medium)).padding(.horizontal, 22).frame(height: 65)
     }
 
-    private var favoritesPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("收藏", systemImage: "star").font(.headline)
-                Spacer()
-                Button("新建分组…", action: addGroup).controlSize(.small)
-            }
-            if session.favoriteURLs.isEmpty && session.homeLibrary.groups.isEmpty {
-                Text("从最近打开的课件中添加收藏。")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        favorites(in: nil)
-                        ForEach(session.homeLibrary.groups) { group in
-                            Text(group.name).font(.subheadline.weight(.semibold)).padding(.top, 7)
-                                .dropDestination(for: String.self) { values, _ in
-                                    guard let path = values.first, session.homeLibrary.favorites.contains(where: { $0.path == path })
-                                    else { return false }
-                                    session.updateLibrary { library in
-                                        if let item = library.favorites.firstIndex(where: { $0.path == path }) {
-                                            library.favorites[item].group = group.id
-                                        }
-                                    }
-                                    return true
-                                }
-                            favorites(in: group.id)
+    private var banner: some View {
+        let path = session.homeLibrary.lastEdited
+        let item = path.flatMap { session.homeLibrary.previews[$0] }
+        let file = path.map { URL(fileURLWithPath: $0) }
+        return GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Color(red: 0.97, green: 0.95, blue: 0.91)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Rectangle().fill(red).frame(width: 5)
+                    ZStack {
+                        ink
+                        if showSnapshots, let data = item?.thumbnailPNG, let image = NSImage(data: data) {
+                            Image(nsImage: image).resizable().scaledToFit()
+                                .background(Color.white).clipShape(.rect(cornerRadius: 4))
+                                .padding(22).accessibilityLabel("上次备课页面快照")
+                        } else {
+                            VStack(spacing: 12) {
+                                Text(item == nil ? "KongOffice" : "上次停留页")
+                                    .font(heading(16)).tracking(2)
+                                Text(item.map { String($0.page) } ?? "KongSlides")
+                                    .font(.system(size: item == nil ? 32 : 62, weight: .medium, design: .serif))
+                                Rectangle().fill(Color.white.opacity(0.55)).frame(width: 52, height: 1)
+                            }.foregroundStyle(.white)
                         }
+                    }.frame(width: proxy.size.width * 0.39)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 9) {
+                        Rectangle().frame(width: 27, height: 2)
+                        Text(item == nil ? "KongOffice" : "上次备课").font(heading(17))
+                    }.foregroundStyle(red)
+                    if let file, let item {
+                        Text(file.deletingPathExtension().lastPathComponent)
+                            .font(heading(min(43, proxy.size.width * 0.043))).lineLimit(1).minimumScaleFactor(0.55)
+                            .help(file.path)
+                        Text(item.section.isEmpty ? item.title : item.section)
+                            .font(.system(size: 20, weight: .medium)).lineLimit(1)
+                        Text("上次停留在第 \(String(item.page)) 页，共 \(String(item.total)) 页").font(.system(size: 15))
+                        if item.pendingRepairs > 0 || item.preflightPages != nil {
+                            Text("导入待修复 \(item.pendingRepairs) 页" + (item.preflightPages.map { " · 上次检查 \($0) 页待核对" } ?? ""))
+                                .font(.caption).foregroundStyle(red)
+                        }
+                        HStack(spacing: 22) {
+                            Button { session.open(file) } label: {
+                                HStack { Text("接着备课"); Image(systemName: "arrow.right") }
+                                    .padding(.horizontal, 20).frame(height: 39)
+                                    .foregroundStyle(.white).background(ink, in: .rect(cornerRadius: 8))
+                            }
+                            Button { session.open(file, presentAfterOpening: true) } label: {
+                                Label("从此页放映", systemImage: "play.circle")
+                            }
+                        }.font(.system(size: 16, weight: .medium)).padding(.top, 6)
+                    } else {
+                        Text("KongSlides").font(.system(size: 44, weight: .bold, design: .serif))
+                        Text("课件编辑与课堂放映").font(heading(21))
+                        Text("将 PPTX 或 KongSlides 课件拖到此处打开").foregroundStyle(.secondary)
+                        Button("打开课件…") { session.chooseFile() }
+                            .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 8)
                     }
-                }
+                }.buttonStyle(.plain).disabled(session.opening)
+                    .frame(width: proxy.size.width * 0.535, alignment: .leading).padding(.leading, 32)
             }
-        }.padding(16)
-         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-         .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
-         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.18)))
+        }.frame(height: 266).clipShape(.rect(cornerRadius: 10))
     }
-
-    private func favorites(in group: UUID?) -> some View {
-        ForEach(session.homeLibrary.favorites.filter { $0.group == group && matches($0.url) }) { item in
-            fileRow(item.url, inFavorites: true)
-                .draggable(item.path)
-                .dropDestination(for: String.self) { values, _ in
-                    guard let path = values.first, session.homeLibrary.favorites.contains(where: { $0.path == path })
-                    else { return false }
-                    session.updateLibrary { $0.move(path, before: item.path) }
-                    return true
-                }
-            Divider()
-        }
-    }
-
-    private func matches(_ url: URL) -> Bool {
-        query.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(query)
-    }
-
     private func addGroup() {
         let alert = NSAlert()
         alert.messageText = "新建收藏分组"
@@ -313,85 +387,119 @@ struct KongSlidesHome: View {
         }
     }
 
-    private func collection(_ title: String, icon: String, urls: [URL], empty: String) -> some View {
-        let visible = urls.filter(matches)
-        return VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: icon).font(.headline)
-            if visible.isEmpty {
-                Text(query.isEmpty ? empty : "没有匹配的课件。")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    private var library: some View {
+        let urls = files
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text(title).font(heading(27)).lineLimit(1)
+                Spacer()
+                Picker("视图", selection: $listMode) {
+                    Image(systemName: "square.grid.2x2").tag(false).help("网格")
+                    Image(systemName: "list.bullet").tag(true).help("列表")
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 94)
+            }
+            if urls.isEmpty {
+                ContentUnavailableView(term.isEmpty ? "暂无课件" : "没有匹配的课件",
+                                       systemImage: term.isEmpty ? "rectangle.stack" : "magnifyingglass",
+                                       description: Text(term.isEmpty ? "打开课件或从最近记录中添加收藏。" : "请尝试其他课程名或章节。"))
+                    .frame(maxWidth: .infinity, minHeight: 175)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(visible, id: \.self) { url in
-                            fileRow(url)
-                            Divider()
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top),
+                                         count: listMode ? 1 : 3), spacing: listMode ? 4 : 25) {
+                    ForEach(urls, id: \.path) { url in
+                        if session.isFavorite(url) {
+                            fileCard(url, favorite: true)
+                                .draggable(url.path)
+                                .dropDestination(for: String.self) { values, _ in
+                                    guard let path = values.first, place != .home, place != .recent, term.isEmpty,
+                                          session.homeLibrary.favorites.contains(where: { $0.path == path }) else { return false }
+                                    session.updateLibrary { $0.move(path, before: url.path) }
+                                    return true
+                                }
+                        } else {
+                            fileCard(url, favorite: false)
                         }
                     }
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.18)))
     }
 
-    private func fileRow(_ url: URL, inFavorites: Bool = false) -> some View {
-        let favorite = session.isFavorite(url)
+    @ViewBuilder private func cover(_ url: URL, item: HomeLibrary.Preview?) -> some View {
+        Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit).overlay {
+            if showSnapshots, let data = item?.coverPNG ?? item?.thumbnailPNG, let image = NSImage(data: data) {
+                ZStack {
+                    Color.white
+                    Image(nsImage: image).resizable().scaledToFit()
+                }
+            } else {
+                let palette = [ink, Color(red: 0.24, green: 0.34, blue: 0.32), Color(red: 0.57, green: 0.25, blue: 0.18)]
+                let tone = palette[url.lastPathComponent.utf8.reduce(0) { $0 + Int($1) } % palette.count]
+                ZStack(alignment: .leading) {
+                    tone
+                    Text(url.deletingPathExtension().lastPathComponent)
+                        .font(heading(listMode ? 11 : 23)).lineLimit(2).minimumScaleFactor(0.63)
+                        .foregroundStyle(.white).padding(listMode ? 6 : 17)
+                }
+            }
+        }.clipShape(.rect(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ink.opacity(0.12)))
+    }
+
+    private func fileCard(_ url: URL, favorite: Bool) -> some View {
+        let item = session.homeLibrary.previews[url.path]
         let name = url.deletingPathExtension().lastPathComponent
         let missing = !FileManager.default.fileExists(atPath: url.path)
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        return HStack(spacing: 10) {
-            Button {
-                if missing && inFavorites { locate(url) }
-                else { selection = HomeFileSelection(url: url) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "doc.richtext")
-                        .font(.title3).foregroundStyle(Color.accentColor).frame(width: 29)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        let details = [url.pathExtension.uppercased(), url.deletingLastPathComponent().path,
-                                       modified?.formatted(date: .abbreviated, time: .shortened),
-                                       missing ? "文件位置已变" : nil].compactMap { $0 }.joined(separator: " · ")
-                        Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, 9)
-                .contentShape(Rectangle())
+        let layout = listMode ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        return layout {
+            Button { if missing && favorite { locate(url) } else { session.open(url) } } label: {
+                cover(url, item: item).frame(width: listMode ? 96 : nil)
+            }.buttonStyle(.plain).help(url.path).accessibilityLabel("打开 " + name)
+            HStack(alignment: .top, spacing: 7) {
+                Button { selection = HomeFileSelection(url: url) } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(name).font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        if missing {
+                            Text("文件位置已变").foregroundStyle(red)
+                        } else {
+                            Text([modified?.formatted(date: .abbreviated, time: .shortened),
+                                  item.map { String($0.total) + " 页" }, url.pathExtension.uppercased()]
+                                .compactMap { $0 }.joined(separator: " · "))
+                                .font(.system(size: 12)).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                        if listMode { Text(url.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("预览 " + url.path)
+                Button { session.toggleFavorite(url) } label: {
+                    Image(systemName: favorite ? "star.fill" : "star")
+                        .foregroundStyle(favorite ? Color.orange : ink.opacity(0.75)).frame(width: 22, height: 22)
+                }.buttonStyle(.plain).accessibilityLabel((favorite ? "移除收藏 " : "收藏 ") + name)
+                Menu { fileActions(url, favorite: favorite, missing: missing) } label: {
+                    Image(systemName: "ellipsis").frame(width: 20, height: 22)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多课件操作")
             }
-            .buttonStyle(.plain)
-            .disabled(session.opening)
-            .help(url.path)
-            Button {
-                session.toggleFavorite(url)
-            } label: {
-                Image(systemName: favorite ? "star.fill" : "star")
-                    .foregroundStyle(favorite ? Color.orange : Color.secondary)
-                    .frame(width: 22)
-            }
-            .buttonStyle(.borderless)
-            .help(favorite ? "移除收藏" : "添加收藏")
-            .accessibilityLabel((favorite ? "移除收藏 " : "收藏 ") + name)
+        }.padding(.vertical, listMode ? 6 : 0).disabled(session.opening)
+            .contextMenu { fileActions(url, favorite: favorite, missing: missing) }
+    }
+
+    @ViewBuilder private func fileActions(_ url: URL, favorite: Bool, missing: Bool) -> some View {
+        Button("打开课件") { session.open(url) }.disabled(missing)
+        Button("预览课件") { selection = HomeFileSelection(url: url) }.disabled(missing)
+        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.disabled(missing)
+        if session.homeLibrary.recent.contains(url.path) {
+            Button("从最近记录移除") { session.removeRecent(url) }
         }
-        .contextMenu {
-            Button("打开课件") { session.open(url) }.disabled(missing)
-            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.disabled(missing)
-            if !inFavorites { Button("从最近记录移除") { session.removeRecent(url) } }
-            if inFavorites {
-                Button("重新定位…") { locate(url) }
-                Menu("移到分组") {
-                    Button("未分组") { setGroup(nil, for: url) }
-                    ForEach(session.homeLibrary.groups) { group in
-                        Button(group.name) { setGroup(group.id, for: url) }
-                    }
+        if favorite {
+            Button("重新定位…") { locate(url) }
+            Menu("移到分组") {
+                Button("未分组") { setGroup(nil, for: url) }
+                ForEach(session.homeLibrary.groups) { group in
+                    Button(group.name) { setGroup(group.id, for: url) }
                 }
             }
-            Button(favorite ? "移除收藏" : "添加收藏") { session.toggleFavorite(url) }
         }
+        Button(favorite ? "移除收藏" : "添加收藏") { session.toggleFavorite(url) }
     }
 
     private func setGroup(_ group: UUID?, for url: URL) {

@@ -82,8 +82,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
     }
 
     @objc private func findInSlides(_ sender: NSMenuItem) {
-        guard session.screen == .editor, window?.isKeyWindow == true,
+        guard window?.isKeyWindow == true,
               window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        guard session.screen == .editor || (session.screen == .home && sender.tag == 0) else { return }
         session.findDirection = sender.tag
         session.findRequest = UUID()
     }
