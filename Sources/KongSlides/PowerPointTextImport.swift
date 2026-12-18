@@ -81,8 +81,8 @@ struct PowerPointLayout {
 
     func font(_ style: [XMLElement], text: String) -> String? {
         let eastAsian = text.unicodeScalars.contains { scalar in
-            (0x2E80...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value) ||
-                (0x20000...0x323AF).contains(scalar.value)
+            (0xFF01...0xFFEF).contains(scalar.value) || (0x2E80...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value) ||
+                (0x20000...0x3347F).contains(scalar.value)
         }
         let lang = style.lazy.compactMap { $0.value("lang") }.first?.lowercased() ?? ""
         let script = lang.contains("tw") || lang.contains("hk") || lang.contains("hant") ? "Hant" : "Hans"

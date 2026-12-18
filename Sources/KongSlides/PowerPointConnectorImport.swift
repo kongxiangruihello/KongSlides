@@ -33,8 +33,8 @@ struct ImportedConnector {
         let themeLines = context.theme?.child("themeElements")?.child("fmtScheme")?.child("lnStyleLst")?.children(named: "ln") ?? []
         let referenceIndex = reference?.value("idx").flatMap(Int.init) ?? 0
         let themeLine = referenceIndex > 0 && referenceIndex <= themeLines.count ? themeLines[referenceIndex - 1] : nil
-        let color = line.flatMap { context.color($0) } ?? reference?.child("srgbClr")?.value("val") ??
-            context.schemeColor(reference?.child("schemeClr")) ?? Palette.ink
+        let referenceColor = reference?.elementChildren.first.flatMap { context.resolvedColor($0) }
+        let color = line.flatMap { context.color($0) } ?? referenceColor ?? themeLine.flatMap { context.color($0) } ?? Palette.ink
         let weight = (line?.number("w") ?? themeLine?.number("w") ?? 25_400) * unit * coordinates.textScale
         func arrow(_ name: String) -> SlideConnector.Arrow {
             let value = line?.child(name)?.value("type") ?? themeLine?.child(name)?.value("type") ?? "none"

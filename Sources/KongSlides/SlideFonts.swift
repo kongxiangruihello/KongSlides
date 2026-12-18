@@ -112,7 +112,7 @@ struct CJKFontAudit {
                 } else {
                     unavailable.insert(requested)
                     result.unavailable.insert(requested)
-                    font = NSFont.systemFont(ofSize: 18)
+                    font = SlideFonts.typeface(requested, size: 18)
                 }
             } else {
                 font = NSFont.systemFont(ofSize: 18)
@@ -141,7 +141,7 @@ struct CJKFontAudit {
     private static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
         let value = scalar.value
         return (0x3400...0x4DBF).contains(value) || (0x4E00...0x9FFF).contains(value) ||
-            (0xF900...0xFAFF).contains(value) || (0x20000...0x323AF).contains(value)
+            (0xF900...0xFAFF).contains(value) || (0x20000...0x3347F).contains(value)
     }
 
     private static func coverage(_ character: Character, using font: NSFont, explicit: Bool) -> Coverage {

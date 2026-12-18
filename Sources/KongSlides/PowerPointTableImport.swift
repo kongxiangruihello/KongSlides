@@ -53,17 +53,16 @@ struct ImportedTable {
                     }
                 }
                 if !borders.isEmpty { cell.borders = borders }
-                let defaultBorder = "D2DAE6"
                 let lineNames = ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr"]
                 approximate = approximate || lineNames.contains { name in
                     guard let line = properties?.child(name) else { return false }
-                    return context.color(line)?.uppercased() != defaultBorder || line.number("w") != 7_620 ||
+                    return (line.child("prstDash")?.value("val").map { $0 != "solid" } ?? false) ||
                         !["lnL", "lnR", "lnT", "lnB"].contains(name)
                 } || ["gradFill", "blipFill", "pattFill", "cell3D"].contains { properties?.child($0) != nil } ||
                     properties?.child("solidFill").map { fill in
                         cell.fill == nil || fill.elementChildren.first?.elementChildren.isEmpty == false
                     } == true ||
-                    (properties?.value("anchor").map { $0 != "t" } ?? false) ||
+                    (properties?.value("anchor").map { !["t", "ctr", "b"].contains($0) } ?? false) ||
                     (properties?.value("vert").map { $0 != "horz" } ?? false)
                 if let body = node.child("txBody") {
                     cell.text = body.text(softBreak: "\u{2028}")

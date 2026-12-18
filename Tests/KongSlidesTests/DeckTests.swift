@@ -205,6 +205,11 @@ final class DeckTests: XCTestCase {
         XCTAssertEqual(editable.frame.size, CGSize(width: 120, height: 45))
         XCTAssertEqual(editable.pictureAppearance?.angle, 30)
         XCTAssertEqual(editable.sourceGroups, ["20", "21"])
+        let again = root.appendingPathComponent("组合另存.pptx")
+        try PowerPoint.write(deck, to: again)
+        let reopened = try PowerPoint.read(again, prepareImage: { $0 }).deck
+        XCTAssertEqual(reopened.slides[0].objects.last?.sourceGroups?.count, 2)
+        XCTAssertEqual(reopened.slides[0].objects.last?.pictureAppearance?.angle, 30)
         XCTAssertEqual(editable.text, text.text)
         XCTAssertEqual(editable.fontSize, 24)
         XCTAssertEqual(deck.images.values.first, png)

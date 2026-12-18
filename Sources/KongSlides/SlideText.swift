@@ -85,6 +85,33 @@ enum SlideText {
                                          CGPath(rect: content, transform: nil), nil)
     }
 
+    // Only PowerPoint boxes requesting normal autofit should shrink. Never
+    // change ordinary text or grow past the authored size on a wider display.
+    static func fitImported(_ source: SlideObject) -> SlideObject {
+        guard source.text.utf16.count <= 20000, isClipped(source) else { return source }
+        func scaled(_ factor: Double) -> SlideObject {
+            var candidate = source
+            candidate.fontSize = max(8, source.fontSize * factor)
+            if var runs = source.textRuns {
+                for index in runs.indices {
+                    if let size = runs[index].size { runs[index].size = max(8, size * factor) }
+                }
+                candidate.textRuns = runs
+            }
+            return candidate
+        }
+        var low = 0.04, high = 1.0
+        var best = scaled(low)
+        guard !isClipped(best) else { return source }
+        for _ in 0..<7 {
+            let middle = (low + high) / 2
+            let attempt = scaled(middle)
+            if isClipped(attempt) { high = middle }
+            else { low = middle; best = attempt }
+        }
+        return best
+    }
+
     static func isClipped(_ object: SlideObject) -> Bool {
         let text = attributed(object)
         let content = frame(object, text: text, in: CGRect(origin: .zero, size: object.frame.size))

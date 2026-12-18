@@ -105,35 +105,11 @@ enum PowerPoint {
                                 relations([("notesMaster", "../notesMasters/notesMaster1.xml"),
                                            ("slide", "../slides/slide\(number).xml")])))
             }
-            var shapes = ""
-            var group: UUID?
-            var members = ""
-            var groupBounds: CGRect?
             var groupNumber = slide.objects.count + 2
             let shapeIDs = Dictionary(uniqueKeysWithValues: slide.objects.enumerated().map { ($0.element.id, $0.offset + 2) })
-            func flushGroup() {
-                if let bounds = groupBounds, group != nil, !members.isEmpty {
-                    let x = emu(bounds.minX), y = emu(bounds.minY)
-                    let width = emu(bounds.width), height = emu(bounds.height)
-                    shapes += """
-                    <p:grpSp><p:nvGrpSpPr><p:cNvPr id="\(groupNumber)" name="Group \(groupNumber)"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
-                    <p:grpSpPr><a:xfrm><a:off x="\(x)" y="\(y)"/><a:ext cx="\(width)" cy="\(height)"/>
-                    <a:chOff x="\(x)" y="\(y)"/><a:chExt cx="\(width)" cy="\(height)"/></a:xfrm></p:grpSpPr>
-                    \(members)</p:grpSp>
-                    """
-                    groupNumber += 1
-                } else {
-                    shapes += members
-                }
-                members = ""
-                groupBounds = nil
-            }
+            var fragments = [(path: [String], frame: CGRect, content: String)]()
             for (index, object) in slide.objects.enumerated() {
-                if group != object.groupID {
-                    flushGroup()
-                    group = object.groupID
-                }
-                if group != nil { groupBounds = groupBounds?.union(object.frame) ?? object.frame }
+                var members = ""
                 let id = index + 2
                 switch object.kind {
                 case .text:
@@ -157,8 +133,48 @@ enum PowerPoint {
                         members += picture(object, id: id, relationship: poster)
                     }
                 }
+                var path = [String]()
+                if let outer = object.groupID {
+                    path = [outer.uuidString] + Array((object.sourceGroups ?? []).dropFirst().prefix(31))
+                }
+                fragments.append((path, object.frame, members))
             }
-            flushGroup()
+            // Coordinates are already in page space. Use identity child transforms
+            // at every level so the original group transform is not applied twice.
+            func encodeGroup(_ range: Range<Int>, depth: Int) -> String {
+                var xml = ""
+                var i = range.lowerBound
+                while i < range.upperBound {
+                    let item = fragments[i]
+                    guard item.path.indices.contains(depth) else {
+                        xml += item.content
+                        i += 1
+                        continue
+                    }
+                    let key = item.path[depth]
+                    var bounds = item.frame
+                    var j = i + 1
+                    while j < range.upperBound, fragments[j].path.indices.contains(depth),
+                          fragments[j].path[depth] == key {
+                        bounds = bounds.union(fragments[j].frame)
+                        j += 1
+                    }
+                    let x = emu(bounds.minX), y = emu(bounds.minY)
+                    let width = emu(bounds.width), height = emu(bounds.height)
+                    let groupID = groupNumber
+                    groupNumber += 1
+                    let children = encodeGroup(i..<j, depth: depth + 1)
+                    xml += """
+                    <p:grpSp><p:nvGrpSpPr><p:cNvPr id="\(groupID)" name="Group \(groupID)"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+                    <p:grpSpPr><a:xfrm><a:off x="\(x)" y="\(y)"/><a:ext cx="\(width)" cy="\(height)"/>
+                    <a:chOff x="\(x)" y="\(y)"/><a:chExt cx="\(width)" cy="\(height)"/></a:xfrm></p:grpSpPr>
+                    \(children)</p:grpSp>
+                    """
+                    i = j
+                }
+                return xml
+            }
+            let shapes = encodeGroup(fragments.indices, depth: 0)
             let visibility = slide.isBackup ? " show=\"0\"" : ""
             let slideXML = """
             <p:sld \(namespace)\(visibility)><p:cSld>

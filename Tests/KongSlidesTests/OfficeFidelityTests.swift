@@ -77,6 +77,59 @@ final class OfficeFidelityTests: XCTestCase {
         XCTAssertEqual(try PowerPoint.read(copy, prepareImage: { $0 }).deck.slides[0].title, "学而第一")
     }
 
+    func testBackgroundImageAlternateContentAndSlideNumber() throws {
+        let url = try workingDirectory().appendingPathComponent("背景.pptx")
+        let bytes = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUt0piYGBgYmBgYGBgAAAIqwC/4jgdqwAAAABJRU5ErkJggg=="))
+        let id = UUID()
+        let slide = Slide(objects: [SlideObject(kind: .image, imageID: id)])
+        try PowerPoint.write(Deck(slides: [slide], images: [id: bytes]), to: url)
+        let archive = try XCTUnwrap(PowerPointZipIndex(url: url))
+        let path = "ppt/slides/slide1.xml"
+        var xml = String(decoding: try XCTUnwrap(archive.part(path, maximum: 1 << 20, optional: false)), as: UTF8.self)
+        let begin = try XCTUnwrap(xml.range(of: "<p:bg>"))
+        let end = try XCTUnwrap(xml.range(of: "</p:bg>"))
+        xml.replaceSubrange(begin.lowerBound..<end.upperBound, with: """
+            <p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>
+            """)
+        let footer = """
+        <p:sp><p:nvSpPr><p:cNvPr id="30" name="页码"/><p:cNvSpPr/><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="400000"/></a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr/><a:p><a:fld type="slidenum"><a:t>999</a:t></a:fld></a:p></p:txBody></p:sp>
+        """
+        xml = xml.replacingOccurrences(of: "<p:pic>", with: "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"p\"/><mc:Fallback><p:pic>")
+            .replacingOccurrences(of: "</p:pic>", with: "</p:pic></mc:Fallback></mc:AlternateContent>" + footer)
+        try replace([path: Data(xml.utf8)], in: url)
+        let deck = try PowerPoint.read(url, prepareImage: { $0 }).deck
+        let objects = deck.slides[0].objects
+        XCTAssertEqual(objects.first?.objectName, "页面背景")
+        XCTAssertEqual(objects.filter { $0.kind == .image }.count, 2)
+        XCTAssertEqual(deck.images.count, 1)
+        XCTAssertEqual(objects.last?.text, "1")
+        XCTAssertEqual(objects.first?.width, deck.pageCanvas.width)
+    }
+
+    func testNewShapeAndNotesRetainPackageAndDetectReplacement() throws {
+        let folder = try workingDirectory()
+        let file = folder.appendingPathComponent("原件.pptx")
+        let target = folder.appendingPathComponent("副本.pptx")
+        var slide = Slide.titleSlide("礼乐", subtitle: "经学")
+        slide.speakerNotes = "旧讲稿"
+        try PowerPoint.write(Deck(slides: [slide]), to: file)
+        let baseline = try PowerPoint.read(file, prepareImage: { $0 }).deck
+        let source = SourcePresentation(url: file, stamp: try XCTUnwrap(NativeDocumentStamp(at: file)), original: baseline)
+        var changed = baseline
+        changed.slides[0].speakerNotes = "新讲稿"
+        changed.slides[0].objects.append(SlideObject(text: "追加引文"))
+        XCTAssertEqual(try source.write(changed, to: target), 1)
+        let copy = try PowerPoint.read(target, prepareImage: { $0 }).deck
+        XCTAssertEqual(copy.slides[0].objects.last?.text, "追加引文")
+        XCTAssertEqual(copy.slides[0].speakerNotes, "新讲稿")
+        let previous = try Data(contentsOf: target)
+        try Data("内容已经改变".utf8).write(to: file, options: .atomic)
+        XCTAssertThrowsError(try source.write(changed, to: target))
+        XCTAssertEqual(previous, try Data(contentsOf: target))
+    }
+
     func testMixedFontsSpacingAndAutomaticFit() throws {
         let shape = try XMLElement(xmlString: """
         <sp><txBody><bodyPr anchor="ctr"><normAutofit fontScale="80000"/></bodyPr><p>

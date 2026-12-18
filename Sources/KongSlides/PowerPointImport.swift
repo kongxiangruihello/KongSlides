@@ -464,9 +464,12 @@ extension PowerPoint {
                        first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         object.textRuns = imported.runs
                     }
+                    if textBody.child("bodyPr")?.child("normAutofit") != nil {
+                        object = SlideText.fitImported(object)
+                    }
                     let fonts = Set(imported.runs.compactMap(\.fontName)).sorted()
                     for font in fonts where fontAvailable?(font) == false {
-                        note(.font, "「\(label)」使用了本机缺少的字体「\(font)」，显示时使用系统替代字体。", object: object.id)
+                        note(.font, "「\(label)」使用了本机缺少的字体「\(font)」，显示时使用可用的替代字体。", object: object.id)
                     }
                     if imported.mixed {
                         note(.text, "「\(label)」的局部字体、字号、颜色或文字效果已统一或简化。", object: object.id)
