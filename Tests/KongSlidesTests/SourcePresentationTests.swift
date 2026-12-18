@@ -28,6 +28,12 @@ final class SourcePresentationTests: XCTestCase {
             XCTAssertEqual(try input.part(part, maximum: 1 << 20, optional: false),
                            try output.part(part, maximum: 1 << 20, optional: false))
         }
+        changed.slides[0].objects[0].bold.toggle()
+        changed.slides[0].hiddenInShow = true
+        XCTAssertEqual(try package.write(changed, to: copy), 1)
+        let styled = try PowerPoint.read(copy, prepareImage: { $0 }).deck
+        XCTAssertEqual(styled.slides[0].objects.first?.bold, changed.slides[0].objects.first?.bold)
+        XCTAssertTrue(styled.slides[0].isBackup)
         changed.slides.reverse()
         XCTAssertThrowsError(try package.write(changed, to: copy))
         XCTAssertEqual(try Data(contentsOf: source), bytes)

@@ -81,8 +81,15 @@ struct SourcePresentation {
             edits[path] = doc.xmlData
             check.speakerNotes = new.speakerNotes
         }
-        if old.objects != new.objects {
+        if old.objects != new.objects || old.isBackup != new.isBackup {
             let (path, doc, tree) = try read(old.sourcePart)
+            if old.isBackup != new.isBackup, let root = doc.rootElement() {
+                let value = new.isBackup ? "0" : "1"
+                if let current = root.unqualifiedAttribute("show") { current.stringValue = value }
+                else if let attribute = XMLNode.attribute(withName: "show", stringValue: value) as? XMLNode {
+                    root.addAttribute(attribute)
+                } else { throw unsupported }
+            }
             guard old.objects.map(\.id) == new.objects.prefix(old.objects.count).map(\.id) else { throw unsupported }
             if new.objects.count > old.objects.count {
                 let ids = try tree.nodes(forXPath: ".//*[local-name()='cNvPr']/@id")
@@ -115,6 +122,20 @@ struct SourcePresentation {
                     }
                     expected.x = b.x; expected.y = b.y; expected.width = b.width; expected.height = b.height
                 }
+                if expected != b, b.kind == .table, var table = a.table, let target = b.table,
+                   let sourceTable = shape.child("graphic")?.child("graphicData")?.child("tbl") {
+                    guard target.cells.count == table.cells.count else { throw unsupported }
+                    let rows = sourceTable.children(named: "tr")
+                    for i in table.cells.indices where table.cells[i] != target.cells[i] {
+                        let cell = table.cells[i]
+                        guard rows.indices.contains(cell.row) else { throw unsupported }
+                        let columns = rows[cell.row].children(named: "tc")
+                        guard columns.indices.contains(cell.column), let body = columns[cell.column].child("txBody"),
+                              replacePlainText(body, before: cell.text, after: target.cells[i].text) else { throw unsupported }
+                        table.cells[i].replaceText(with: target.cells[i].text)
+                    }
+                    expected.table = table
+                }
                 if expected != b, b.kind == .text, let body = shape.child("txBody") {
                     var plain = expected
                     plain.replaceText(with: b.text)
@@ -142,6 +163,7 @@ struct SourcePresentation {
             edits[path] = saved
             check.objects = new.objects
         }
+        check.hiddenInShow = new.hiddenInShow
         // Editor-only navigation metadata has no corresponding slide XML.
         check.bookmarked = new.bookmarked
         check.teachingCue = new.teachingCue
