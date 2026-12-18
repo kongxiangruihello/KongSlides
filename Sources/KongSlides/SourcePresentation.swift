@@ -85,7 +85,7 @@ struct SourcePresentation {
             let (path, doc, tree) = try read(old.sourcePart)
             guard old.objects.map(\.id) == new.objects.map(\.id) else { throw unsupported }
             let shapes = try PowerPointGroup.objects(in: tree) { _, _ in }
-            for (a, b) in zip(old.objects, new.objects) where a != b {
+            for (a, b) in Swift.zip(old.objects, new.objects) where a != b {
                 guard let id = a.sourceShapeID, a.decorationSource == nil, a.sourcePreview != true,
                       b.kind == a.kind, a.groupID == b.groupID else { throw unsupported }
                 let matches = shapes.filter { $0.element.powerPointObjectID == id }

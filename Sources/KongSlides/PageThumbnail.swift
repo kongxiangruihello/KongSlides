@@ -56,7 +56,7 @@ struct PageThumbnail: View, Equatable {
 
 private actor ThumbnailStore {
     static let shared = ThumbnailStore()
-    let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Cards-v1")
+    let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Cards-v2")
     private var writes = 0
     func render(_ input: PageThumbnail.Input, cache: SlideImageCache, cachedOnly: Bool) -> Data? {
         guard !Task.isCancelled else { return nil }
@@ -75,6 +75,8 @@ private actor ThumbnailStore {
         }
         guard var key = try? encoder.encode(page) else { return nil }
         key.append(contentsOf: "\(input.canvas.width):\(input.canvas.height):\(hashes.joined())".utf8)
+        if let rules = UserDefaults.standard.dictionary(forKey: "KongSlides.fontSubstitutions.v1") as? [String: String],
+           let bytes = try? encoder.encode(rules) { key.append(bytes) }
         let url = root.appendingPathComponent(LargeMedia.digest(key))
         if let cached = try? Data(contentsOf: url), cached.starts(with: [137,80,78,71]) { return cached }
         guard !cachedOnly, !Task.isCancelled,

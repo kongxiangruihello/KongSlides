@@ -111,6 +111,7 @@ extension PowerPoint {
                     note(.geometry, "版式或主题无法读取：\($0.localizedDescription)")
                 }
             }
+            context.slideMapping = xml.child("clrMapOvr")?.child("overrideClrMapping")
             let background = content.child("bg") ?? context.layout?.child("cSld")?.child("bg") ??
                 context.master?.child("cSld")?.child("bg")
             let backgroundColor = background?.child("bgPr").flatMap { context.color($0) }
@@ -369,7 +370,7 @@ extension PowerPoint {
                     object.color = imported.color
                     object.textLayout = imported.layout
                     if let first = imported.runs.first,
-                       first.baseline != 0 || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
+                       first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         object.textRuns = imported.runs
                     }
                     let fonts = Set(imported.runs.compactMap(\.fontName)).sorted()

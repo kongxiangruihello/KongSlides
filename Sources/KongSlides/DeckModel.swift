@@ -17,10 +17,13 @@ struct SlideTextLayout: Codable, Equatable {
     var fontName: String?
     var insets = Insets()
     var paragraphs: [SlideParagraph] = []
+    var anchor: String?
+    var noWrap: Bool?
 
     var isValid: Bool {
         let edges = [insets.left, insets.top, insets.right, insets.bottom]
-        return edges.allSatisfy { (0...5000).contains($0) } && paragraphs.allSatisfy {
+        return (anchor == nil || ["t", "ctr", "b"].contains(anchor ?? "")) && edges.allSatisfy { (0...5000).contains($0) } && paragraphs.allSatisfy {
+            (0...8).contains($0.level ?? 0) && (0...10000).contains($0.right ?? 0) &&
             (0...1000).contains($0.before) && (0...1000).contains($0.after) &&
                 (0...10_000).contains($0.left) && (-10_000...10_000).contains($0.firstLine) &&
                 ($0.lineMultiple.map { (0.1...10).contains($0) } ?? true) &&
@@ -31,6 +34,11 @@ struct SlideTextLayout: Codable, Equatable {
 }
 
 struct SlideParagraph: Codable, Equatable {
+    static let numbering = Set(["arabicPeriod","arabicPlain","arabicParenR","arabicParenBoth",
+        "ea1ChsPeriod","ea1ChsPlain","ea1ChtPeriod","ea1ChtPlain"] +
+        ["alphaUc","alphaLc","romanUc","romanLc"].flatMap { base in
+            ["Period","ParenR","ParenBoth"].map { base + $0 }
+        })
     enum Alignment: String, Codable, CaseIterable { case left, center, right, justified, distributed }
 
     enum Bullet: Codable, Equatable {
@@ -42,7 +50,34 @@ struct SlideParagraph: Codable, Equatable {
             case .symbol(let sign): return sign
             case .numbered(let number, "arabicParenR"): return "\(number))"
             case .numbered(let number, "arabicParenBoth"): return "(\(number))"
-            case .numbered(let number, _): return "\(number)."
+            case .numbered(let number, let rule):
+                let n = max(1, min(32767, number))
+                var stem = String(n)
+                if rule.hasPrefix("alpha") {
+                    var value = n
+                    stem = ""
+                    while value > 0 {
+                        value -= 1
+                        stem = String(UnicodeScalar(65 + value % 26)!) + stem
+                        value /= 26
+                    }
+                    if rule.hasPrefix("alphaLc") { stem = stem.lowercased() }
+                } else if rule.hasPrefix("roman"), n < 4000 {
+                    var value = n
+                    stem = ""
+                    for (base, symbol) in [(1000,"M"),(900,"CM"),(500,"D"),(400,"CD"),(100,"C"),(90,"XC"),(50,"L"),(40,"XL"),(10,"X"),(9,"IX"),(5,"V"),(4,"IV"),(1,"I")] {
+                        while value >= base { stem += symbol; value -= base }
+                    }
+                    if rule.hasPrefix("romanLc") { stem = stem.lowercased() }
+                } else if rule.hasPrefix("ea1Chs") || rule.hasPrefix("ea1Cht") {
+                    let formatter = NumberFormatter()
+                    formatter.locale = Locale(identifier: rule.hasPrefix("ea1Cht") ? "zh_TW" : "zh_CN")
+                    formatter.numberStyle = .spellOut
+                    stem = formatter.string(from: NSNumber(value: n)) ?? stem
+                }
+                if rule.hasSuffix("ParenBoth") { return "(\(stem))" }
+                if rule.hasSuffix("ParenR") { return stem + ")" }
+                return rule.hasSuffix("Plain") ? stem : stem + "."
             }
         }
     }
@@ -57,6 +92,9 @@ struct SlideParagraph: Codable, Equatable {
     var breakWords: Bool?
     var tabInterval: Double?
     var bullet: Bullet?
+    var level: Int?
+    var right: Double?
+    var eastAsianBreak: Bool?
 
     func hasList(numbered: Bool) -> Bool {
         switch bullet {

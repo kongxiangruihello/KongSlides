@@ -10,6 +10,7 @@ struct PowerPointLayout {
     var defaults: XMLElement?
     var layoutPath: String?
     var masterPath: String?
+    var slideMapping: XMLElement?
 
     private func placeholders(in part: XMLElement?) -> [XMLElement] {
         (part?.child("cSld")?.child("spTree")?.elementChildren ?? []).filter { $0.placeholder != nil }
@@ -72,7 +73,7 @@ struct PowerPointLayout {
     func schemeColor(_ scheme: XMLElement?) -> String? {
         guard let name = scheme?.value("val") else { return nil }
         let aliases = ["tx1": "dk1", "tx2": "dk2", "bg1": "lt1", "bg2": "lt2"]
-        let key = layout?.child("clrMapOvr")?.child("overrideClrMapping")?.value(name) ??
+        let key = slideMapping?.value(name) ?? layout?.child("clrMapOvr")?.child("overrideClrMapping")?.value(name) ??
             master?.child("clrMap")?.value(name) ?? aliases[name] ?? name
         let rgb = theme?.child("themeElements")?.child("clrScheme")?.child(key)
         return rgb?.child("srgbClr")?.value("val") ?? rgb?.child("sysClr")?.value("lastClr")
@@ -133,10 +134,16 @@ struct ImportedText {
                              top: inset("tIns", defaultValue: 45_720, dimension: frame.height),
                              right: inset("rIns", defaultValue: 91_440, dimension: frame.width),
                              bottom: inset("bIns", defaultValue: 45_720, dimension: frame.height))
+        let anchor = bodies.compactMap { $0.value("anchor") }.first
+        if anchor == "ctr" || anchor == "b" { layout.anchor = anchor }
+        if bodies.compactMap({ $0.value("wrap") }).first == "none" { layout.noWrap = true }
+        let fit = bodies.lazy.compactMap { $0.child("normAutofit") }.first
+        let scale = min(1, max(0.01, (fit?.number("fontScale") ?? 100000) / 100000))
+        let reduction = min(0.9, max(0, (fit?.number("lnSpcReduction") ?? 0) / 100000))
         approximateParagraph = bodies.contains {
-            ["ctr", "b", "just", "dist"].contains($0.value("anchor") ?? "") ||
+            ["just", "dist"].contains($0.value("anchor") ?? "") ||
                 ($0.value("vert").map { $0 != "horz" } ?? false) ||
-                $0.child("normAutofit") != nil || $0.value("wrap") == "none"
+                $0.child("spAutoFit") != nil
         }
         var numbering: [Int: (number: Int, rule: String)] = [:]
         var hasLeadingStyle = false
@@ -155,7 +162,7 @@ struct ImportedText {
                 let length = text.utf16.count
                 defer { offset += length }
                 let applied = [item.child("rPr")].compactMap { $0 } + defaults
-                let pointSize = applied.lazy.compactMap { $0.number("sz") }.first.map { min(200, max(8, $0 * 127 * unit)) }
+                let pointSize = applied.lazy.compactMap { $0.number("sz") }.first.map { min(200, max(8, $0 * 127 * unit * scale)) }
                 let weight = ["1", "true"].contains(applied.lazy.compactMap { $0.value("b") }.first ?? "")
                 let fill = applied.first { $0.child("solidFill") != nil }
                 let rgb = fill.flatMap { context.color($0) } ?? Palette.ink
@@ -182,11 +189,28 @@ struct ImportedText {
                 let run = SlideTextRun(start: offset, length: length, size: pointSize, bold: weight,
                                        color: color, fontName: font, baseline: min(1, max(-1, baseline / 100_000)),
                                        characterStyle: character == .init() ? nil : character)
-                if let last = runs.indices.last, runs[last].end == offset, runs[last].matchesStyle(run) {
-                    runs[last].length += length
-                } else {
-                    runs.append(run)
+                func emit(_ part: SlideTextRun) {
+                    if let last = runs.indices.last, runs[last].end == part.start, runs[last].matchesStyle(part) {
+                        runs[last].length += part.length
+                    } else { runs.append(part) }
                 }
+                let latin = context.font(applied, text: "A")
+                if let latin, let font, font != latin {
+                    var part = run
+                    part.length = 0
+                    for character in text {
+                        let western = character.unicodeScalars.first.map { $0.value < 0x2e80 && !$0.properties.isWhitespace } ?? false
+                        let face = western ? latin : font
+                        if part.length > 0 && part.fontName != face {
+                            emit(part)
+                            part.start += part.length
+                            part.length = 0
+                        }
+                        part.fontName = face
+                        part.length += String(character).utf16.count
+                    }
+                    if part.length > 0 { emit(part) }
+                } else { emit(run) }
                 if value("u").map({ !["none", "sng"].contains($0) }) == true || value("strike") == "dblStrike" ||
                     (highlight != nil && character.highlight == nil) || applied.contains(where: { $0.child("hlinkClick") != nil }) {
                     mixed = true
@@ -210,7 +234,7 @@ struct ImportedText {
             default: break
             }
             if let spacing = inheritance.lazy.compactMap({ $0.child("lnSpc") }).first {
-                format.lineMultiple = spacing.child("spcPct")?.number("val").map { min(10, max(0.1, $0 / 100_000)) }
+                format.lineMultiple = spacing.child("spcPct")?.number("val").map { min(10, max(0.1, $0 / 100_000 * (1 - reduction))) }
                 format.lineHeight = spacing.child("spcPts")?.number("val").map { min(1000, max(1, $0 * 127 * unit)) }
             }
             func points(_ name: String) -> Double {
@@ -227,6 +251,14 @@ struct ImportedText {
             if let tab = inheritance.lazy.compactMap({ $0.number("defTabSz") }).first, tab > 0 {
                 format.tabInterval = min(1000, max(1, tab * unit))
             }
+            if level > 0 { format.level = level }
+            if let value = inheritance.lazy.compactMap({ $0.value("eaLnBrk") }).first {
+                format.eastAsianBreak = ["1", "true"].contains(value)
+            }
+            if let margin = inheritance.lazy.compactMap({ $0.number("marR") }).first, margin > 0 {
+                format.right = min(Double(frame.width), margin * unit)
+            }
+            numbering = numbering.filter { $0.key <= level }
             format.before = points("spcBef")
             format.after = points("spcAft")
             format.left = min(Double(frame.width), max(0, (inheritance.lazy.compactMap { $0.number("marL") }.first ?? 0) * unit))
@@ -249,7 +281,7 @@ struct ImportedText {
                     let explicit = local?.child("buAutoNum") != nil ? start : nil
                     let number = explicit ?? previous.map { $0 + 1 } ?? start ?? 1
                     numbering[level] = (number, rule)
-                    if !["arabicPeriod", "arabicParenR", "arabicParenBoth"].contains(rule) { approximateParagraph = true }
+                    if !SlideParagraph.numbering.contains(rule) { approximateParagraph = true }
                     format.bullet = .numbered(number, rule)
                 case "buBlip": format.bullet = .symbol("•"); approximateParagraph = true
                 default: numbering.removeValue(forKey: level)
@@ -257,7 +289,7 @@ struct ImportedText {
             } else {
                 numbering.removeValue(forKey: level)
             }
-            if inheritance.contains(where: { ($0.number("marR") ?? 0) != 0 || $0.child("tabLst") != nil }) {
+            if inheritance.contains(where: { $0.child("tabLst") != nil }) {
                 approximateParagraph = true
             }
             layout.paragraphs.append(format)

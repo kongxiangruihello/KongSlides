@@ -3,6 +3,23 @@ import CoreText
 import SwiftUI
 
 enum SlideFonts {
+    private static let rulesKey = "KongSlides.fontSubstitutions.v1"
+    private static let aliases = [
+        "宋体": "Songti SC", "simsun": "Songti SC", "新宋体": "Songti SC", "nsimsun": "Songti SC",
+        "黑体": "Heiti SC", "simhei": "Heiti SC", "楷体": "Kaiti SC", "kaiti": "Kaiti SC",
+        "仿宋": "STFangsong", "fangsong": "STFangsong", "微软雅黑": "PingFang SC",
+        "microsoft yahei": "PingFang SC", "微軟正黑體": "PingFang TC", "mingliu": "Songti TC",
+        "標楷體": "Kaiti TC", "d f kai-sb": "Kaiti TC", "dfkai-sb": "Kaiti TC"
+    ]
+    static func suggestion(_ name: String) -> String? {
+        let saved = UserDefaults.standard.dictionary(forKey: rulesKey)?[name] as? String
+        return saved ?? aliases[name.lowercased()]
+    }
+    static func remember(_ name: String, replacement: String?) {
+        var rules = UserDefaults.standard.dictionary(forKey: rulesKey) as? [String:String] ?? [:]
+        rules[name] = replacement
+        UserDefaults.standard.set(rules, forKey: rulesKey)
+    }
     static func named(_ name: String, size: CGFloat) -> NSFont? {
         if let font = NSFont(name: name, size: size) { return font }
         let family = NSFontManager.shared.availableFontFamilies.contains(name)
@@ -11,7 +28,9 @@ enum SlideFonts {
 
     static func typeface(_ name: String?, size: CGFloat, bold: Bool = false, italic: Bool = false) -> NSFont {
         let fallback = bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
-        let font = name.flatMap { named($0, size: size) } ?? fallback
+        let font = name.flatMap { requested in
+            named(requested, size: size) ?? suggestion(requested).flatMap { named($0, size: size) }
+        } ?? fallback
         var traits = font.fontDescriptor.symbolicTraits
         if bold { traits.insert(.bold) }
         if italic { traits.insert(.italic) }
@@ -152,7 +171,8 @@ struct CJKFontAudit {
 
 struct FontReplacementView: View {
     let names: [String]
-    let apply: (String, String) -> Void
+    let apply: (String, String, Bool) -> Void
+    @State private var scope = 1
     @Environment(\.dismiss) private var dismiss
     @State private var source = ""
     @State private var replacement = ""
@@ -173,13 +193,30 @@ struct FontReplacementView: View {
                     Text("选择本机字体").tag("")
                     ForEach(families, id: \.self) { Text($0).tag($0) }
                 }
-                Text("将替换全课件中使用此字体的文本框和局部格式段，保留字号、颜色与上下标。")
+                Picker("应用范围", selection: $scope) {
+                    Text("仅当前页").tag(0)
+                    Text("整份课件").tag(1)
+                    Text("整份并记住缺失字体替代").tag(2)
+                }
+                if let suggested = SlideFonts.suggestion(source) {
+                    HStack {
+                        Text("替代字体建议  " + suggested)
+                        Button("使用建议") { replacement = suggested }
+                            .disabled(SlideFonts.named(suggested, size: 12) == nil)
+                        Button("清除记忆") { SlideFonts.remember(source, replacement: nil); replacement = "" }
+                    }
+                }
+                Text("保留字号、颜色与上下标。记住的规则只在本机缺少原字体时自动用于显示。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("替换") { apply(source, replacement); dismiss() }.keyboardShortcut(.defaultAction)
+                Button("替换") {
+                    if scope == 2 { SlideFonts.remember(source, replacement: replacement) }
+                    apply(source, replacement, scope == 0)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
                     .disabled(source.isEmpty || replacement.isEmpty || source == replacement)
             }
         }

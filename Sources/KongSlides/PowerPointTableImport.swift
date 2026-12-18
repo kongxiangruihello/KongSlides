@@ -72,7 +72,7 @@ struct ImportedTable {
                                          bottom: margin("marB", defaultValue: 45_720, dimension: cellHeight))
                     cell.layout = layout
                     if let first = imported.runs.first,
-                       first.baseline != 0 || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
+                       first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         cell.runs = imported.runs
                     }
                     approximate = approximate || imported.mixed || imported.approximateParagraph

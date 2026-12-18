@@ -70,10 +70,17 @@ enum SlideText {
     private static func frame(_ object: SlideObject, text: NSAttributedString, in rect: CGRect) -> CTFrame {
         let layout = object.textLayout
         let inset = layout?.insets ?? .init()
-        let content = CGRect(x: rect.minX + inset.left, y: rect.minY + inset.bottom,
+        var content = CGRect(x: rect.minX + inset.left, y: rect.minY + inset.bottom,
                              width: max(0, rect.width - inset.left - inset.right),
                              height: max(0, rect.height - inset.top - inset.bottom))
-        return CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(text as CFAttributedString),
+        let setter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
+        if let anchor = layout?.anchor, anchor == "ctr" || anchor == "b" {
+            let fitted = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: 0, length: 0),
+                nil, CGSize(width: content.width, height: CGFloat.greatestFiniteMagnitude), nil)
+            let gap = max(0, content.height - ceil(fitted.height) - 1)
+            content.size.height -= anchor == "b" ? gap : gap / 2
+        }
+        return CTFramesetterCreateFrame(setter,
                                          CFRange(location: 0, length: 0),
                                          CGPath(rect: content, transform: nil), nil)
     }
@@ -125,6 +132,9 @@ enum SlideText {
                 paragraph.tabStops = []
                 paragraph.defaultTabInterval = interval
             }
+            paragraph.tailIndent = -(format.right ?? 0)
+            if object.textLayout?.noWrap == true { paragraph.lineBreakMode = .byClipping }
+            else if format.eastAsianBreak != false { paragraph.lineBreakStrategy = .standard }
             paragraph.paragraphSpacingBefore = format.before
             paragraph.paragraphSpacing = format.after
             paragraph.headIndent = format.left
@@ -206,6 +216,9 @@ enum SlideText {
                 paragraph.tabStops = []
                 paragraph.defaultTabInterval = interval * scale
             }
+            paragraph.tailIndent = -(format.right ?? 0) * scale
+            if object.textLayout?.noWrap == true { paragraph.lineBreakMode = .byClipping }
+            else if format.eastAsianBreak != false { paragraph.lineBreakStrategy = .standard }
             paragraph.paragraphSpacingBefore = format.before * scale
             paragraph.paragraphSpacing = format.after * scale
             paragraph.headIndent = format.left * scale

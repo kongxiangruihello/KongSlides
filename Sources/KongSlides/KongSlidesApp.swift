@@ -315,9 +315,13 @@ struct EditorView: View {
             CanvasSizeView(deck: deck, slideID: slide.id) { size in document.deck = deck.fitted(to: size) }
         }
         .sheet(isPresented: $fontReplacementSheet) {
-            FontReplacementView(names: SlideFonts.requested(in: deck)) { source, replacement in
+            FontReplacementView(names: SlideFonts.requested(in: deck)) { source, replacement, currentOnly in
                 var changed = deck
-                SlideFonts.replace(source, with: replacement, in: &changed)
+                if currentOnly {
+                    var one = Deck(slides: [slide])
+                    SlideFonts.replace(source, with: replacement, in: &one)
+                    changed.slides[index] = one.slides[0]
+                } else { SlideFonts.replace(source, with: replacement, in: &changed) }
                 if changed != deck { document.deck = changed }
                 if reviewMode == .preflight { runPreflight() }
             }

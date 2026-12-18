@@ -230,7 +230,7 @@ enum PowerPoint {
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Text \(id)"/>
         <p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
         <p:spPr>\(geometry(object))<a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>
-        <p:txBody><a:bodyPr lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="square" anchor="t"><a:noAutofit/></a:bodyPr>
+        <p:txBody><a:bodyPr lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="\(object.textLayout?.noWrap == true ? "none" : "square")" anchor="\(object.textLayout?.anchor ?? "t")"><a:noAutofit/></a:bodyPr>
         <a:lstStyle/>\(paragraphs(object.text, fontSize: object.fontSize, bold: object.bold, color: object.color, layout: object.textLayout, object: object))
         </p:txBody></p:sp>
         """
@@ -407,13 +407,16 @@ enum PowerPoint {
         case .symbol(let sign):
             children += "<a:buChar char=\"\(attribute(sign))\"/>"
         case .numbered(let number, let rule):
-            let supported = ["arabicPeriod", "arabicParenR", "arabicParenBoth"]
+            let supported = SlideParagraph.numbering
             let kind = supported.contains(rule) ? rule : "arabicPeriod"
             children += "<a:buAutoNum type=\"\(kind)\" startAt=\"\(min(32_767, max(1, number)))\"/>"
         case nil:
             children += "<a:buNone/>"
         }
         var extra = ""
+        if let level = format.level { extra += " lvl=\"\(level)\"" }
+        if let right = format.right { extra += " marR=\"\(emu(right))\"" }
+        if let cjk = format.eastAsianBreak { extra += " eaLnBrk=\"\(cjk ? 1 : 0)\"" }
         if let wrap = format.breakWords { extra += " latinLnBrk=\"\(wrap ? 1 : 0)\"" }
         if let interval = format.tabInterval { extra += " defTabSz=\"\(emu(interval))\"" }
         return "<a:pPr\(extra) marL=\"\(emu(format.left))\" indent=\"\(emu(format.firstLine))\" algn=\"\(alignment)\">\(children)</a:pPr>"
