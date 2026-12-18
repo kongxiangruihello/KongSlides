@@ -3,6 +3,24 @@ import XCTest
 @testable import KongSlides
 
 final class LargeDeckWorkflowTests: XCTestCase {
+    func testWholeDeckFindCyclesThroughMatchingPagesAndCitations() {
+        var slides = (1...2300).map { Slide.titleSlide("第 " + String($0), subtitle: "") }
+        slides[1].speakerNotes = "孔子与孔子弟子"
+        slides[2299].hiddenInShow = true
+        slides[2299].citation = SlideCitation(quotation: "学而时习之", commentary: "孔子", source: "论语")
+        let directory = SlideDirectory()
+        let matches = directory.matching(slides, filter: .all, search: "孔子")
+        XCTAssertEqual(matches.map { $0.id }, [slides[1].id, slides[2299].id])
+        XCTAssertEqual(FindPage.target(in: matches, current: slides[1].id, direction: -1), slides[2299].id)
+        XCTAssertEqual(FindPage.target(in: matches, current: slides[2299].id, direction: 1), slides[1].id)
+        XCTAssertNil(FindPage.target(in: [], current: slides[0].id, direction: 1))
+        XCTAssertEqual(directory.matching(slides, filter: .all, search: "论语").count, 1)
+        XCTAssertEqual(directory.hit(slides[2299], search: "论语")?.field, "出处")
+        slides[2299].citation = nil
+        XCTAssertTrue(directory.matching(slides, filter: .all, search: "论语").isEmpty)
+    }
+
+
     func testPowerPointScaleAndFirstPage() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

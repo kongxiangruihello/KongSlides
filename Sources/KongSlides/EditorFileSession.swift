@@ -63,6 +63,8 @@ final class EditorFileSession {
     private(set) var progress = ImportProgress()
     var error: String?
     var exportReceipt: ExportReceipt?
+    var findRequest = UUID()
+    var findDirection = 0
     var pageJumpRequest = UUID()
     var pasteRequest = UUID()
     enum HomeAction { case preflight, rehearsal, classroomPackage }

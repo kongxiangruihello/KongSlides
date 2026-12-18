@@ -135,6 +135,10 @@ struct EditorView: View {
     @State private var sidebarDrag = 0.0
     @State private var inspectorDrag = 0.0
     @State private var search = ""
+    @State private var finding = false
+    @State private var findInput = ""
+    @State private var savedFilter = ClassroomSlideFilter.all
+    @FocusState private var findFocused: Bool
     @State private var previewPlayback = MoviePlayback()
     @State private var presenter = PresentationController()
 
@@ -199,6 +203,10 @@ struct EditorView: View {
                 .padding(.horizontal, 16).padding(.vertical, 8)
             }
             Divider()
+            if finding {
+                documentFindBar
+                Divider()
+            }
             editorPanels
             Divider()
             editorStatusBar
@@ -230,6 +238,10 @@ struct EditorView: View {
                   url.isFileURL, ["kongslides", "pptx", "ppt"].contains(url.pathExtension.lowercased()) else { return false }
             session.open(url)
             return true
+        }
+        .onChange(of: session.findRequest) {
+            if finding && session.findDirection != 0 { moveFind(session.findDirection) }
+            else { openFind() }
         }
         .onChange(of: session.pageJumpRequest) { pageJumpSheet = true }
         .onChange(of: session.pasteRequest) { if session.screen == .editor { _ = pasteSelection() } }
@@ -706,13 +718,18 @@ struct EditorView: View {
                     .help("下一页（↓ 或 Page Down）").accessibilityLabel("下一页")
             }
             .padding(.horizontal, 12)
-            TextField("搜索标题、正文或讲稿", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("sidebar-search")
-                .padding(.horizontal, 12)
+            Button(action: openFind) {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    Text("全文查找")
+                    Spacer()
+                    Text("⌘F").foregroundStyle(.secondary)
+                }.padding(.horizontal, 10).frame(height: 32)
+                .background(Color(nsColor: .textBackgroundColor), in: Capsule())
+            }.buttonStyle(.plain).accessibilityIdentifier("sidebar-search").padding(.horizontal, 12)
             Picker("筛选", selection: $slideFilter) {
                 ForEach(ClassroomSlideFilter.allCases) { filter in Text(filter.rawValue).tag(filter) }
-            }.padding(.horizontal, 12)
+            }.disabled(finding).padding(.horizontal, 12)
             sidebarContext
             sidebarList
             Button { overviewSheet = true } label: { Label("网格总览…", systemImage: "square.grid.2x2") }
@@ -720,6 +737,85 @@ struct EditorView: View {
         }
         .padding(.top, 16)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func openFind() {
+        if !finding {
+            findInput = search
+            savedFilter = slideFilter
+            slideFilter = .all
+            finding = true
+        }
+        findFocused = true
+    }
+
+    private func closeFind() {
+        findFocused = false
+        finding = false
+        search = ""
+        slideFilter = savedFilter.includes(slide) ? savedFilter : .all
+        pageToReveal = slide.id
+    }
+
+    private func moveFind(_ direction: Int) {
+        let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let changed = term != search
+        search = term
+        guard !term.isEmpty else { return }
+        let matches = directory.matching(deck.slides, filter: .all, search: term)
+        guard let target = FindPage.target(in: matches, current: slide.id, direction: changed ? 0 : direction) else { return }
+        activatePages(SidebarPageSelection(current: target, selected: [target], anchor: target),
+                      reveal: true, keepFindFocus: findFocused)
+    }
+
+    private var documentFindBar: some View {
+        let matches = search.isEmpty ? [] : filteredSlides
+        let position = matches.firstIndex { $0.id == slide.id }
+        return HStack(spacing: 13) {
+            Button(action: closeFind) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.system(size: 17))
+            }.help("关闭查找（Esc）").accessibilityLabel("关闭查找")
+            Text("查找").font(.headline)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索整个课件", text: $findInput)
+                    .textFieldStyle(.plain).focused($findFocused)
+                    .accessibilityIdentifier("document-find")
+                    .onSubmit { moveFind(1) }
+                    .onExitCommand(perform: closeFind)
+                    .onAppear { findFocused = true }
+                    .task(id: findInput) {
+                        do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                        guard !Task.isCancelled, finding,
+                              findInput.trimmingCharacters(in: .whitespacesAndNewlines) != search else { return }
+                        moveFind(0)
+                    }
+                if !findInput.isEmpty {
+                    Button { findInput = ""; search = ""; findFocused = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }.accessibilityLabel("清空搜索")
+                }
+            }
+            .font(.system(size: 18)).padding(.horizontal, 14).frame(height: 40)
+            .background(Color(nsColor: .textBackgroundColor), in: Capsule())
+            .overlay(Capsule().strokeBorder(findFocused ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: findFocused ? 2.5 : 1))
+            Text(search.isEmpty ? "" : matches.isEmpty ? "未找到" : "\((position ?? -1) + 1) / \(matches.count) 页")
+                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            HStack(spacing: 12) {
+                Button { moveFind(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 32) }
+                    .help("上一匹配页（⇧⌘G）").accessibilityLabel("上一匹配页")
+                Button { moveFind(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 32) }
+                    .help("下一匹配页（⌘G）").accessibilityLabel("下一匹配页")
+            }.font(.title3).disabled(matches.isEmpty)
+            Divider().frame(height: 24)
+            Menu {
+                Button("查找与替换…") { closeFind(); classroomSheet = .replace }
+                Button("关闭查找", action: closeFind)
+            } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多查找选项")
+        }
+        .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: 830)
     }
 
     private var filteredSlides: [Slide] {
@@ -1646,6 +1742,7 @@ struct EditorView: View {
         guard session.screen == .editor else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
+            if finding { closeFind(); return true }
             if styleBrush != nil { styleBrush = nil; return true }
             if editingID != nil { editingID = nil; selectedTextRanges = []; return true }
         }
@@ -1760,9 +1857,9 @@ struct EditorView: View {
         activatePages(SidebarPageSelection(current: first, selected: Set(ids), anchor: first), reveal: reveal)
     }
 
-    private func activatePages(_ selection: SidebarPageSelection, reveal: Bool, recordVisit: Bool = true) {
+    private func activatePages(_ selection: SidebarPageSelection, reveal: Bool, recordVisit: Bool = true, keepFindFocus: Bool = false) {
         if recordVisit { visitHistory.visit(from: slide.id, to: selection.current) }
-        if let window = NSApp.keyWindow, window.firstResponder is NSTextView {
+        if !keepFindFocus, let window = NSApp.keyWindow, window.firstResponder is NSTextView {
             window.makeFirstResponder(nil)
         }
         selectedPageIDs = selection.selected
@@ -2688,7 +2785,7 @@ struct EditorView: View {
                !chapter.section.isEmpty {
                 Label(chapter.section, systemImage: "rectangle.split.3x1").lineLimit(1)
             }
-            if slideFilter != .all || !search.isEmpty {
+            if !finding && (slideFilter != .all || !search.isEmpty) {
                 let filtered = filteredSlides
                 HStack(spacing: 4) {
                     Text("\(slideFilter == .all ? "搜索" : slideFilter.rawValue) · \(filtered.count)/\(deck.slides.count) 页").lineLimit(1)
