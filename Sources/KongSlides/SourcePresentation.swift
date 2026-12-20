@@ -266,6 +266,9 @@ struct SourcePresentation {
             try process.run()
             process.waitUntilExit()
             guard process.terminationStatus == 0, let checked = PowerPointZipIndex(url: candidate) else { throw Rebuild(reason: "局部写回失败。") }
+            guard try checked.preserves(zip, except: Set(changes.keys)) else {
+                throw Rebuild(reason: "未编辑的 PPTX 部件发生变化，已停止写入。")
+            }
             for (key, data) in changes {
                 guard try checked.part(key, maximum: 4 << 20, optional: false) == data else { throw Rebuild(reason: "写回核对失败。") }
             }
@@ -282,5 +285,57 @@ struct SourcePresentation {
         }
         try output.write(to: destination, options: .atomic)
         return count
+    }
+}
+
+extension SourcePresentation {
+    func saveOriginal(_ deck: Deck) throws -> (NativeDocumentStamp, URL, PowerPointAudit) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let conflict = Rebuild(reason: "原文件已变化或包含链接，请重新打开或另存副本。")
+        guard url.isFileURL, url.pathExtension.lowercased() == "pptx",
+              NativeDocumentStamp(at: url) == stamp,
+              try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+              (try fm.attributesOfItem(atPath: url.path)[.referenceCount] as? NSNumber)?.intValue == 1 else { throw conflict }
+        let old = Dictionary(original.slides.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for slide in deck.slides {
+            guard let prior = old[slide.id], prior.bookmarked == slide.bookmarked,
+                  prior.teachingCue == slide.teachingCue,
+                  prior.plannedChapterMinutes == slide.plannedChapterMinutes else {
+                throw Rebuild(reason: "页面集合或专用教学标记发生变化，请另存为 KongSlides 课件。")
+            }
+        }
+        let dir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                             appropriateFor: url, create: true)
+        defer { try? fm.removeItem(at: dir) }
+        let candidate = dir.appendingPathComponent("verified.pptx")
+        _ = try write(deck, to: candidate)
+        var audit = ClassroomExport.checkPowerPoint(deck, at: candidate)
+        guard audit.checkedPages == deck.slides.count, audit.differences.isEmpty else {
+            let details = audit.differences.prefix(4).map { "第 \($0.number) 页\($0.detail)" }
+            throw Rebuild(reason: "回读核对未通过，已停止写入。" + details.joined(separator: "、"))
+        }
+        let backup = url.deletingLastPathComponent().appendingPathComponent("KongSlides-备份-\(UUID().uuidString).pptx")
+        var coordinationError: NSError?
+        var outcome: Result<NativeDocumentStamp, Error>?
+        try Task.checkCancellation()
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
+            outcome = Result {
+                guard NativeDocumentStamp(at: target) == stamp else { throw conflict }
+                try fm.copyItem(at: target, to: backup)
+                try Task.checkCancellation()
+                guard NativeDocumentStamp(at: target) == stamp else { throw conflict }
+                _ = try fm.replaceItemAt(target, withItemAt: candidate)
+                guard let updated = NativeDocumentStamp(at: target) else {
+                    throw Rebuild(reason: "替换后未能读取文件信息，请检查原件及备份 " + backup.lastPathComponent)
+                }
+                return updated
+            }
+        }
+        if let error = coordinationError { throw error }
+        guard let result = outcome else { throw conflict }
+        audit.summary = "已保存回原 PPTX，原件备份在同一目录：" + backup.lastPathComponent + "。" + audit.summary
+        return (try result.get(), backup, audit)
     }
 }
