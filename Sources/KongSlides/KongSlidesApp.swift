@@ -102,6 +102,7 @@ struct EditorView: View {
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
     @State private var effectsSheet = false
+    @State private var graphicRequest: GraphicRequest?
     @State private var mediaSheet = false
     @State private var academicSheet = false
     @AppStorage("academic.grid") private var academicGrid = false
@@ -356,6 +357,14 @@ struct EditorView: View {
                 document.deck = updated
             }
         }
+        .sheet(item: $graphicRequest) { request in
+            GraphicEditor(request: request) { graphic in
+                let (updated,chosen) = try document.deck.applyingGraphic(graphic, to:request)
+                document.deck = updated
+                additionalObjects = []
+                objectID = chosen
+            }
+        }
         .sheet(isPresented: $mediaSheet) {
             MediaStudio(initial: deck, page: index, selected: objectID) { updated, chosen in
                 previewPlayback.stop()
@@ -564,17 +573,18 @@ struct EditorView: View {
             controlRow(overflowCount: 4)
             controlRow(overflowCount: 5)
             controlRow(overflowCount: 6)
+            controlRow(overflowCount: 7)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
     private enum CommandItem: CaseIterable, Hashable {
-        case newPage, photo, movie, table, notes, inspector, importDeck, exportDeck, check, play
+        case newPage, photo, movie, table, graphics, notes, inspector, importDeck, exportDeck, check, play
     }
 
     private func controlRow(overflowCount: Int) -> some View {
-        let hidden = Set([CommandItem.check, .exportDeck, .importDeck, .inspector, .notes, .table].prefix(overflowCount))
+        let hidden = Set([CommandItem.check, .exportDeck, .importDeck, .inspector, .notes, .table, .movie].prefix(overflowCount))
         return HStack(spacing: 0) {
             HStack(spacing: 9) {
                 Button { session.showHome() } label: { Image(systemName: "house") }
@@ -670,6 +680,15 @@ struct EditorView: View {
                 .help("插入视频…")
                 .accessibilityIdentifier("insert-video")
                 .disabled(loadingMovie || importing || session.opening || session.saving)
+        case .graphics:
+            Button {
+                focusCanvas()
+                previewPlayback.stop()
+                graphicRequest = GraphicRequest(page:slide.id)
+            } label: { Label("图表与图示",systemImage:"chart.bar.xaxis") }
+            .help("插入图表与图示，双击已有图表可编辑数据")
+            .accessibilityIdentifier("insert-graphic")
+            .disabled(importing || session.opening || session.saving)
         case .table:
             Button {
                 let table = SlideTable(columns: [1, 1, 1], rows: [1, 1, 1], cells: (0..<9).map {
@@ -1291,6 +1310,10 @@ struct EditorView: View {
                                   editingID = object.id
                               }
                               if object.kind == .table { editTable = object }
+                              if object.canEditGraphic {
+                                  previewPlayback.stop()
+                                  graphicRequest = GraphicRequest(page:slide.id, target:object.id, original:object.graphicData)
+                              }
                           },
                           guide: { offset in
                               canvasSnap = snap(for: object.id, delta: CGSize(width: offset.width / scale, height: offset.height / scale))
@@ -3234,6 +3257,7 @@ private struct ObjectHitArea: View {
                 }
             }
             .onTapGesture(count: 2, perform: edit)
+            .accessibilityHint(object.canEditGraphic ? "双击编辑图表与图示" : "")
             .onTapGesture(perform: select)
             .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("slideCanvas"))
                 .updating($translation) { drag, state, _ in state = drag.translation }

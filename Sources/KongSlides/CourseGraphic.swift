@@ -51,11 +51,12 @@ struct StudioAsset {
 
 struct CourseGraphic: Codable, Equatable {
     enum Kind: String, CaseIterable, Codable {
-        case bar = "柱状图", line = "折线图", pie = "饼图", timeline = "历史时间轴", lineage = "师承谱系", tree = "层级图", flow = "流程图"
+        case bar = "柱状图", line = "折线图", pie = "饼图", timeline = "历史时间轴", lineage = "师承谱系", tree = "层级图", flow = "流程图", mindMap = "思维导图"
         var sample: String {
             switch self {
             case .timeline: return "1840,鸦片战争\n1895,公车上书\n1911,辛亥革命\n1919,五四运动"
             case .lineage: return "孔子\n曾参,孔子\n子夏,孔子\n子贡,孔子"
+            case .mindMap: return "孔子思想\n修己,孔子思想\n待人,孔子思想\n为政,孔子思想\n教育,孔子思想\n克己复礼,修己\n见贤思齐,修己\n忠恕,待人\n为政以德,为政\n有教无类,教育\n因材施教,教育"
             case .tree: return "课程\n导论,课程\n专题,课程\n原典,专题\n诠释,专题"
             case .flow: return "提出问题\n考辨史料\n比较观点\n形成解释"
             default: return "甲,32\n乙,46\n丙,22"
@@ -64,6 +65,7 @@ struct CourseGraphic: Codable, Equatable {
         var hint: String {
             switch self {
             case .timeline: return "每行写 年份,事件。公元前用负数，按年份排序。"
+            case .mindMap: return "首行写中心主题，其余每行写「分支，所属主题」。名称不能重复，上级写在前面，最多 12 个节点。"
             case .tree,.lineage: return "第一行是根节点，其余每行写 名称,上级名称。上级须先出现。"
             case .flow: return "每行一个步骤，按输入顺序连接。"
             default: return "每行写 名称,数值，可从表格粘贴两列。"
@@ -88,7 +90,7 @@ struct CourseGraphic: Codable, Equatable {
             guard let first = f.first, !first.isEmpty else { throw issue }
             var row = Row(label:first)
             switch kind {
-            case .tree,.lineage:
+            case .tree,.lineage,.mindMap:
                 if i > 0 {
                     guard f.count == 2, !result.contains(where:{$0.label == first}), let parent = result.firstIndex(where:{$0.label == f[1]}) else { throw issue }
                     row.parent = parent; row.level = result[parent].level+1
@@ -184,6 +186,36 @@ struct CourseGraphic: Codable, Equatable {
                     label(year < 0 ? "前\(-year)" : "\(year)",x,236+99*sign,step,24,colors[1])
                     label(row.label,x,236+136*sign,min(step*1.8,2*min(x,960-x)-10),20)
                 }
+            case .mindMap:
+                let layout = Self.mindLayout(rows)
+                for i in rows.indices.dropFirst() {
+                    guard let parent = rows[i].parent else { continue }
+                    let a = layout[parent].box, b = layout[i].box
+                    let start = a.midX < b.midX ? a.maxX : a.minX
+                    let end = a.midX < b.midX ? b.minX : b.maxX
+                    let bend = (start+end)/2
+                    cg.setLineWidth(parent == 0 ? 3 : 2)
+                    cg.setStrokeColor(Palette.color(colors[layout[i].branch % colors.count]).cgColor)
+                    cg.move(to:CGPoint(x:start,y:a.midY))
+                    cg.addCurve(to:CGPoint(x:end,y:b.midY),control1:CGPoint(x:bend,y:a.midY),control2:CGPoint(x:bend,y:b.midY))
+                    cg.strokePath()
+                }
+                for i in rows.indices {
+                    let node = layout[i], r = node.box
+                    let color = i == 0 ? ink : colors[node.branch % colors.count]
+                    let primary = rows[i].level <= 1
+                    fill(r,color,10)
+                    if !primary { fill(r.insetBy(dx:1.5,dy:1.5),"FFFFFF",9) }
+                    let name = rows[i].label
+                    let font = i == 0 ? 24.0 : (primary ? 20.0 : 18.0)
+                    let fg = primary ? "FFFFFF" : ink
+                    if Double(name.count)*font > r.width && name.count > 3 {
+                        let split = (name.count+1)/2
+                        let dy = min(font*0.59,r.height*0.22)
+                        label(String(name.prefix(split)),r.midX,r.midY+dy,r.width-10,min(font,dy*1.65),fg)
+                        label(String(name.dropFirst(split)),r.midX,r.midY-dy,r.width-10,min(font,dy*1.65),fg)
+                    } else { label(name,r.midX,r.midY,r.width-10,min(font,r.height*0.65),fg) }
+                }
             case .tree,.lineage,.flow:
                 let levels = kind == .flow ? (n+3)/4 : 1+(rows.map(\.level).max() ?? 0)
                 let dy = 410.0/Double(levels)
@@ -221,5 +253,60 @@ struct CourseGraphic: Codable, Equatable {
             }
         }
         return try StudioAsset.make(size:CGSize(width:960,height:540),draw:render)
+    }
+}
+
+extension CourseGraphic {
+    struct MindNode {
+        var box = CGRect.zero
+        var branch = 0
+    }
+
+    // Allocate vertical lanes by leaf count so siblings never share a lane.
+    static func mindLayout(_ rows:[Row]) -> [MindNode] {
+        guard !rows.isEmpty else { return [] }
+        var nodes = Array(repeating:MindNode(),count:rows.count)
+        nodes[0].box = CGRect(x:396,y:194,width:168,height:76)
+        var children = Array(repeating:[Int](),count:rows.count)
+        for i in rows.indices where i > 0 {
+            if let p = rows[i].parent { children[p].append(i) }
+        }
+        var weight = Array(repeating:1,count:rows.count)
+        var depth = rows.map(\.level)
+        for i in rows.indices.reversed() where !children[i].isEmpty {
+            weight[i] = children[i].reduce(0) { $0 + weight[$1] }
+            depth[i] = children[i].map { depth[$0] }.max() ?? 0
+        }
+        var sides = [[Int](),[Int]()]
+        var totals = [0,0]
+        for i in children[0] {
+            let side = totals[0] <= totals[1] ? 0 : 1
+            sides[side].append(i)
+            totals[side] += weight[i]
+        }
+        for side in 0...1 where totals[side] > 0 {
+            let direction = side == 0 ? 1.0 : -1.0
+            let columns = sides[side].map { depth[$0] }.max() ?? 1
+            let dx = 372.0 / Double(columns)
+            let dy = 410.0 / Double(totals[side])
+            let w = min(218,dx*0.81)
+            let h = min(58,dy*0.78)
+            func place(_ i:Int,_ first:Int,_ branch:Int) {
+                let x = 480 + direction*(84 + (Double(rows[i].level)-0.5)*dx)
+                let y = 437 - (Double(first)+Double(weight[i])/2)*dy
+                nodes[i] = MindNode(box:CGRect(x:x-w/2,y:y-h/2,width:w,height:h),branch:branch)
+                var offset = first
+                for j in children[i] {
+                    place(j,offset,branch)
+                    offset += weight[j]
+                }
+            }
+            var offset = 0
+            for i in sides[side] {
+                place(i,offset,i-1)
+                offset += weight[i]
+            }
+        }
+        return nodes
     }
 }

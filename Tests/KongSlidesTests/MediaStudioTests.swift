@@ -56,3 +56,60 @@ extension MediaStudioTests {
         XCTAssertThrowsError(try StudioAsset.read(file))
     }
 }
+
+extension MediaStudioTests {
+    func testMindMapBranches() throws {
+        let graph = CourseGraphic(kind:.mindMap,title:"孔子",source:"孔子\n礼，孔子\n仁，孔子\n爱人，仁\n克己，礼")
+        let rows = try graph.rows()
+        let nodes = CourseGraphic.mindLayout(rows)
+        XCTAssertEqual(nodes.count,5)
+        XCTAssertLessThan(nodes[2].box.midX,nodes[0].box.midX)
+        XCTAssertGreaterThan(nodes[1].box.midX,nodes[0].box.midX)
+        XCTAssertEqual(nodes[3].branch,nodes[2].branch)
+        XCTAssertEqual(nodes[4].branch,nodes[1].branch)
+        for source in ["根\n子,不存在","根\n根,根","根\n子,根\n子,根","根,上级"] {
+            XCTAssertThrowsError(try CourseGraphic(kind:.mindMap,source:source).rows())
+        }
+    }
+
+    func testMindMapBounds() throws {
+        for source in [CourseGraphic.Kind.mindMap.sample,
+                       (["0"]+(1...11).map { "\($0),0" }).joined(separator:"\n"),
+                       (["0"]+(1...11).map { "\($0),\($0-1)" }).joined(separator:"\n")] {
+            let rows = try CourseGraphic(kind:.mindMap,source:source).rows()
+            let boxes = CourseGraphic.mindLayout(rows).map(\.box)
+            for (i,box) in boxes.enumerated() {
+                XCTAssertTrue(CGRect(x:0,y:0,width:960,height:458).contains(box))
+                for prior in boxes.prefix(i) { XCTAssertFalse(box.intersects(prior)) }
+            }
+        }
+    }
+
+    func testDirectGraphicUpdatePreservesIdentityAndCopy() throws {
+        let page = Slide()
+        let original = CourseGraphic()
+        var (deck,id) = try Deck(slides:[page]).applyingGraphic(original,to:GraphicRequest(page:page.id))
+        deck.slides[0].objects[0].buildEffect = LectureEffect()
+        deck.slides[0].objects[0].x = 42
+        deck.slides[0].objects[0].width = 400
+        var copy = deck.slides[0].objects[0]
+        copy.id = UUID()
+        deck.slides[0].objects.append(copy)
+        let edit = GraphicRequest(page:page.id,target:id,original:original)
+        let graph = CourseGraphic(kind:.mindMap,title:"孔子思想",source:CourseGraphic.Kind.mindMap.sample)
+        let (next,changed) = try deck.applyingGraphic(graph,to:edit)
+        XCTAssertEqual(id,changed)
+        XCTAssertEqual(next.slides[0].objects.count,2)
+        let updated = next.slides[0].objects[0]
+        XCTAssertEqual(updated.frame,copy.frame)
+        XCTAssertEqual(updated.buildEffect,copy.buildEffect)
+        XCTAssertEqual(updated.graphicData,graph)
+        XCTAssertEqual(next.slides[0].objects[1],copy)
+        XCTAssertNotEqual(updated.imageID,copy.imageID)
+        XCTAssertEqual(next.images.count,2)
+        XCTAssertThrowsError(try next.applyingGraphic(original,to:edit))
+        deck.slides[0].objects[0].locked = true
+        XCTAssertThrowsError(try deck.applyingGraphic(graph,to:edit))
+        XCTAssertFalse(SlideObject(kind:.image).canEditGraphic)
+    }
+}
