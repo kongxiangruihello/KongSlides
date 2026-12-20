@@ -26,6 +26,7 @@ struct SlideSurface: View {
     var imageCache: SlideImageCache? = nil
     var thumbnail = false
     var motion: [UUID:Double] = [:]
+    var minds:[UUID:MindScene] = [:]
     var didDraw: ((Double, Double) -> Void)? = nil
 
     var body: some View {
@@ -37,7 +38,7 @@ struct SlideSurface: View {
                 visible.objects.removeAll { $0.id == omittedObject || hiddenObjects.contains($0.id) }
                 context.translateBy(x: 0, y: size.height)
                 context.scaleBy(x: size.width / canvas.width, y: -size.height / canvas.height)
-                SlideDrawing.draw(visible, images: images, in: context, canvas: canvas, motion: motion,
+                SlideDrawing.draw(visible, images: images, in: context, canvas: canvas, motion: motion, minds:minds,
                                   cachedPicture: imageCache.map { cache in
                     { data, id in
                         let start = OpenTiming.now
@@ -525,7 +526,18 @@ struct EditorView: View {
         liveGraphic = nil
     }
 
-    private func graphicWorkspace(_ request:GraphicRequest) -> some View {
+    @ViewBuilder private func graphicWorkspace(_ request:GraphicRequest) -> some View {
+        if request.newMind || request.original?.kind == .mindMap {
+            MindBoard(request:request,page:slide,images:deck.images,canvas:deck.pageCanvas,cancel:closeGraphic) { graphic in
+                let (updated,chosen) = try document.deck.applyingGraphic(graphic,to:request)
+                document.deck = updated
+                additionalObjects = []
+                objectID = chosen
+                closeGraphic()
+            }.id(request.id).onChange(of:slide.id) { _,_ in closeGraphic() }
+        } else { standardGraphicWorkspace(request) }
+    }
+    private func standardGraphicWorkspace(_ request:GraphicRequest) -> some View {
         HStack(spacing:0) {
             workspace
             Divider()
@@ -604,7 +616,7 @@ struct EditorView: View {
     }
 
     private enum CommandItem: CaseIterable, Hashable {
-        case newPage, photo, movie, table, graphics, notes, inspector, importDeck, exportDeck, check, play
+        case newPage, photo, movie, table, graphics, mind, notes, inspector, importDeck, exportDeck, check, play
     }
 
     private func controlRow(overflowCount: Int) -> some View {
@@ -704,6 +716,16 @@ struct EditorView: View {
                 .help("插入视频…")
                 .accessibilityIdentifier("insert-video")
                 .disabled(loadingMovie || importing || session.opening || session.saving)
+        case .mind:
+            Button {
+                focusCanvas()
+                previewPlayback.stop()
+                var request = GraphicRequest(page:slide.id)
+                request.newMind = true
+                inlineGraphic = request
+            } label: { Label("思维导图",systemImage:"point.3.connected.trianglepath.dotted") }
+            .disabled(importing || session.opening || session.saving)
+            .accessibilityIdentifier("insert-native-mind")
         case .graphics:
             Button {
                 focusCanvas()

@@ -107,13 +107,35 @@ struct LectureFrame:View {
     let cache:SlideImageCache?
     let step:Int
     let since:Date
+    var show:PresentationController? = nil
+    var projecting = false
     var body:some View {
         let plan = LecturePlan(page)
         let duration = plan.duration(step)
         TimelineView(.animation(minimumInterval:1.0/30,paused:duration == 0 || finished)) { time in
             let elapsed = time.date.timeIntervalSince(since)
             let result = plan.frame(page,step:step,elapsed:elapsed)
-            SlideSurface(slide:result.0,images:images,canvas:canvas,imageCache:cache,motion:result.1)
+            let scenes = show?.mindShows.mapValues { $0.scene } ?? [:]
+            SlideSurface(slide:result.0,images:images,canvas:canvas,imageCache:cache,motion:result.1,minds:scenes)
+                .overlay {
+                    if let show, !show.drawingEnabled, show.pointerMode == 0, !show.projectionBlanked {
+                        GeometryReader { geo in
+                            Color.clear.contentShape(Rectangle()).onTapGesture(coordinateSpace:.local) { p in
+                                let x = p.x*canvas.width/max(1,geo.size.width)
+                                let y = p.y*canvas.height/max(1,geo.size.height)
+                                for object in result.0.objects.reversed() {
+                                    guard let scene = scenes[object.id] else { continue }
+                                    let location = ChartCoordinates(object).source(CGPoint(x:x-object.x,y:y-object.y))
+                                    if let i = scene.boxes.lastIndex(where:{$0.contains(location)}) {
+                                        show.mindShows[object.id]?.choose(scene.nodes[i].id)
+                                        return
+                                    }
+                                }
+                                if projecting { show.step(1) }
+                            }
+                        }
+                    }
+                }
                 .onChange(of:elapsed >= duration) { _,done in if done { finished = true } }
         }
         .onChange(of:since) { _,_ in finished = false }

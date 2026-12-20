@@ -30,6 +30,19 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published private(set) var deck = Deck()
     @Published var buildStep = 0
     @Published var buildSince = Date()
+    @Published var mindShows:[UUID:LessonMind] = [:]
+    func prepareMaps() {
+        var result = [UUID:LessonMind]()
+        for item in deck.slides[index].objects where item.teacherOnly != true {
+            if let g = item.graphicData, g.kind == .mindMap { result[item.id] = LessonMind(g) }
+        }
+        mindShows = result
+    }
+    func updateMaps(_ change:(inout LessonMind)->Void) {
+        var next = mindShows
+        for key in mindShows.keys { change(&next[key]!) }
+        mindShows = next
+    }
     @Published var pointerMode = 0
     @Published var focus = CGPoint(x:0.5,y:0.5)
     private var correction: ((UUID,UUID,String,String)->Bool)?
@@ -115,6 +128,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         stop()
         self.deck = deck
         self.index = first
+        prepareMaps()
         correction = onCorrection
         buildStep = 0; buildSince = Date()
         rehearsalCompletion = onRehearsalFinished
@@ -221,6 +235,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         index = position
         warmPages()
         if changed {
+            prepareMaps()
             buildStep = 0; buildSince = Date()
             focus = CGPoint(x:0.5,y:0.5)
             playAutomaticClip()
@@ -265,6 +280,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func stop() {
+        mindShows = [:]
         correction = nil; pointerMode = 0
         stopMovie()
         recordRehearsalElapsed()
@@ -433,8 +449,7 @@ private struct ProjectionView: View {
         ZStack {
             session.whiteScreen ? Color.white : Color.black
             if !session.projectionBlanked {
-                LectureFrame(page:session.deck.slides[session.index],images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince)
-                    .contentShape(Rectangle()).onTapGesture { session.step(1) }
+                LectureFrame(page:session.deck.slides[session.index],images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince,show:session,projecting:true)
                     .overlay { MovieOverlay(session: session) }
                     .overlay { PresentationInk(session: session, interactive: !session.dualScreen) }
                     .scaleEffect(session.pointerMode == 3 ? 2 : 1,anchor:UnitPoint(x:session.focus.x,y:session.focus.y)).clipped()
@@ -543,7 +558,7 @@ private struct PresenterView: View {
     private var previewColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("当前投影 · 第 \(session.index + 1) 页").font(.headline)
-            LectureFrame(page:slide,images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince)
+            LectureFrame(page:slide,images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince,show:session)
                 .overlay { LecturePointer(session:session, interactive:true) }
                 .overlay { PresentationInk(session: session, interactive: true) }
                 .frame(maxHeight: 320 * split)
@@ -638,6 +653,15 @@ private struct ProjectionTools: View {
 
     var body: some View {
         Menu("放映工具") {
+            if !session.mindShows.isEmpty {
+                Section("思维导图") {
+                    Button("只显示中心主题") { session.updateMaps { $0.reset(true) } }
+                    Button("聚焦选中分支") { session.updateMaps { $0.zoom() } }
+                        .disabled(!session.mindShows.values.contains(where:{$0.selected != nil}))
+                    Button("返回全图") { session.updateMaps { $0.focus = nil } }
+                    Button("全部展开") { session.updateMaps { $0.reset(false) } }
+                }
+            }
             ForEach(Array(["关闭指示","激光笔","聚光灯","局部放大"].indices),id:\.self) { n in
                 Button(["关闭指示","激光笔","聚光灯","局部放大"][n]) {
                     session.drawingEnabled = false; session.pointerMode = n

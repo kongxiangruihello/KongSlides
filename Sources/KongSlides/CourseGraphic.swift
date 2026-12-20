@@ -75,6 +75,7 @@ struct CourseGraphic: Codable, Equatable {
     var kind = Kind.bar
     var title = "示例数据"
     var source = Kind.bar.sample
+    var mind: MindTree?
     struct Issue: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -161,6 +162,7 @@ struct CourseGraphic: Codable, Equatable {
         return result
     }
     func asset(hit: ((ChartHit)->Void)? = nil) throws -> StudioAsset {
+        if kind == .mindMap, let mind, mind.valid, mind.source == source { return try mind.asset(title:title) }
         let rows = try rows()
         let n = rows.count
         let colors = ["285C64","B05434","678C9F","B89244","576559","85608C","3969AC","934653","429484","A8714B","7E799D","758C42"]

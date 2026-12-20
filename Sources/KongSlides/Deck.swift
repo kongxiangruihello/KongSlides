@@ -34,7 +34,7 @@ struct SlidesDocument {
 
 enum SlideDrawing {
     static func draw(_ slide: Slide, images: [UUID: Data], in context: CGContext, canvas: SlideCanvas = .widescreen,
-                     motion: [UUID:Double] = [:],
+                     motion: [UUID:Double] = [:], minds:[UUID:MindScene] = [:],
                      cachedPicture: ((Data, UUID) -> CGImage?)? = nil) {
         // PDF and the SwiftUI canvas both enter here in bottom-left coordinates.
         let height = canvas.height
@@ -69,7 +69,6 @@ enum SlideDrawing {
                     context.strokePath()
                 }
             case .image:
-                guard let id = object.imageID, let data = images[id], let image = cachedPicture?(data, id) ?? picture(data) else { continue }
                 context.saveGState()
                 if let appearance = object.pictureAppearance {
                     context.setAlpha(appearance.opacity)
@@ -84,13 +83,17 @@ enum SlideDrawing {
                     context.clip()
                 }
                 let target = object.pictureCrop?.imageRect(inside: rect) ?? rect
-                if let data = object.vectorPDF,
+                if let scene = minds[object.id] {
+                    context.translateBy(x:target.minX,y:target.minY)
+                    context.scaleBy(x:target.width/960,y:target.height/540)
+                    scene.draw(context)
+                } else if let data = object.vectorPDF,
                    (object.pictureAppearance?.brightness ?? 0) == 0, (object.pictureAppearance?.contrast ?? 0) == 0,
                    let provider = CGDataProvider(data:data as CFData), let doc = CGPDFDocument(provider),
                    let page = doc.page(at:1) {
                     context.concatenate(page.getDrawingTransform(.mediaBox, rect:target, rotate:0, preserveAspectRatio:false))
                     context.drawPDFPage(page)
-                } else {
+                } else if let id = object.imageID, let data = images[id], let image = cachedPicture?(data,id) ?? picture(data) {
                     context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: target)
                 }
                 context.restoreGState()

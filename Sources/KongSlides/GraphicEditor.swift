@@ -7,6 +7,7 @@ struct GraphicRequest: Identifiable {
     var target: UUID? = nil
     var original: CourseGraphic? = nil
     let session:ChartSession
+    var newMind = false
     init(page:UUID,target:UUID? = nil,original:CourseGraphic? = nil) {
         self.page = page; self.target = target; self.original = original
         self.session = ChartSession(original)
