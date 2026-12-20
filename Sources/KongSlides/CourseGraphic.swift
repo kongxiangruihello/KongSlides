@@ -160,7 +160,7 @@ struct CourseGraphic: Codable, Equatable {
         if kind == .timeline { result.sort { $0.value < $1.value } }
         return result
     }
-    func asset() throws -> StudioAsset {
+    func asset(hit: ((ChartHit)->Void)? = nil) throws -> StudioAsset {
         let rows = try rows()
         let n = rows.count
         let colors = ["285C64","B05434","678C9F","B89244","576559","85608C","3969AC","934653","429484","A8714B","7E799D","758C42"]
@@ -183,6 +183,7 @@ struct CourseGraphic: Codable, Equatable {
                 text.draw(at:CGPoint(x:-measured.width/2,y:-measured.height/2)); cg.restoreGState()
             }
             fill(box,"FFFFFF")
+            hit?(ChartHit(-1,CGRect(x:30,y:459,width:900,height:80)))
             label(title,480,493,880,30)
             line(CGPoint(x:40,y:458),CGPoint(x:920,y:458),"D0D9DB",1)
             let values = rows.map(\.value)
@@ -206,6 +207,8 @@ struct CourseGraphic: Codable, Equatable {
                         if let prior { line(prior,pt,colors[0],3) }
                         prior = pt; fill(CGRect(x:x-5,y:y-5,width:10,height:10),colors[1],5)
                     }
+                    hit?(ChartHit(i,CGRect(x:x-step/2,y:14,width:step,height:50)))
+                    hit?(ChartHit(i,CGRect(x:x-step*0.41,y:(kind == .bar ? min(base,y) : y)-32,width:step*0.82,height:(kind == .bar ? abs(y-base) : 0)+65),number:true))
                     label(row.label,x,38,step-6,19)
                     label(row.value.formatted(),x,y+(row.value<0 ? -17 : 18),step-3,18)
                 }
@@ -215,6 +218,8 @@ struct CourseGraphic: Codable, Equatable {
                 for (i,row) in rows.enumerated() {
                     let next = angle + row.value/sum*2*Double.pi
                     if next > angle {
+                        let middle = (angle+next)/2
+                        hit?(ChartHit(i,CGRect(x:285+105*cos(middle)-18,y:240+105*sin(middle)-18,width:36,height:36),number:true,sector:angle...next))
                         cg.move(to:CGPoint(x:285,y:240))
                         cg.addArc(center:CGPoint(x:285,y:240),radius:180,startAngle:angle,endAngle:next,clockwise:false)
                         cg.closePath(); cg.setFillColor(Palette.color(colors[i]).cgColor); cg.fillPath()
@@ -222,6 +227,8 @@ struct CourseGraphic: Codable, Equatable {
                     angle = next
                     let pitch:Double = min(46.0,380.0/Double(n))
                     let y:Double = 240.0 + (Double(n-1)*0.5-Double(i))*pitch
+                    hit?(ChartHit(i,CGRect(x:520,y:y-pitch/2,width:238,height:pitch)))
+                    hit?(ChartHit(i,CGRect(x:758,y:y-pitch/2,width:178,height:pitch),number:true))
                     fill(CGRect(x:530,y:y-8,width:16,height:16),colors[i],3)
                     label(row.label,658,y,200,19); label(row.value.formatted(),802,y,78,17)
                     label(String(format:"%.1f%%",row.value/sum*100),884,y,74,17)
@@ -232,6 +239,9 @@ struct CourseGraphic: Codable, Equatable {
                     let x = 48+(Double(i)+0.5)*step, sign = i%2 == 0 ? 1.0 : -1.0
                     line(CGPoint(x:x,y:236),CGPoint(x:x,y:236+75*sign),colors[0])
                     fill(CGRect(x:x-6,y:230,width:12,height:12),colors[1],6)
+                    hit?(ChartHit(i,CGRect(x:x-step/2,y:236+99*sign-19,width:step,height:38),number:true))
+                    hit?(ChartHit(i,CGRect(x:x-step/2,y:218,width:step,height:36),number:true))
+                    hit?(ChartHit(i,CGRect(x:x-min(step*0.9,x-5,955-x),y:236+136*sign-18,width:2*min(step*0.9,x-5,955-x),height:36)))
                     let year = Int(row.value)
                     label(year < 0 ? "前\(-year)" : "\(year)",x,236+99*sign,step,24,colors[1])
                     label(row.label,x,236+136*sign,min(step*1.8,2*min(x,960-x)-10),20)
@@ -252,6 +262,7 @@ struct CourseGraphic: Codable, Equatable {
                 }
                 for i in rows.indices {
                     let node = layout[i], r = node.box
+                    hit?(ChartHit(i,r))
                     let color = i == 0 ? ink : colors[node.branch % colors.count]
                     let primary = rows[i].level <= 1
                     let radius = min(10,min(r.width,r.height)*0.35)
@@ -300,6 +311,7 @@ struct CourseGraphic: Codable, Equatable {
                 }
                 for i in rows.indices {
                     let p = centers[i], w = widths[i]
+                    hit?(ChartHit(i,CGRect(x:Double(p.x)-w/2,y:Double(p.y)-h/2,width:w,height:h)))
                     fill(CGRect(x:Double(p.x)-w/2,y:Double(p.y)-h/2,width:w,height:h),i == 0 ? colors[1] : colors[0],7)
                     label(rows[i].label,p.x,p.y,w-12,min(21,h*0.72),"FFFFFF")
                 }

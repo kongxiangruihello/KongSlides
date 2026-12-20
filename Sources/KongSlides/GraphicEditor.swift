@@ -6,6 +6,11 @@ struct GraphicRequest: Identifiable {
     let page: UUID
     var target: UUID? = nil
     var original: CourseGraphic? = nil
+    let session:ChartSession
+    init(page:UUID,target:UUID? = nil,original:CourseGraphic? = nil) {
+        self.page = page; self.target = target; self.original = original
+        self.session = ChartSession(original)
+    }
 }
 
 extension SlideObject {
@@ -53,7 +58,7 @@ struct GraphicEditor: View {
     let live: ((StudioAsset) -> Void)?
     let cancel: (() -> Void)?
     let apply: (CourseGraphic) throws -> Void
-    @State private var draft: CourseGraphic
+    @Bindable private var model:ChartSession
     @State private var preview: NSImage?
     @State private var problem = ""
     @State private var errorMessage = ""
@@ -65,33 +70,40 @@ struct GraphicEditor: View {
         self.cancel = cancel
         self.request = request
         self.apply = apply
-        _draft = State(initialValue:request.original ?? CourseGraphic())
+        self.model = request.session
     }
 
     private func render() {
         errorMessage = ""
         do {
-            let asset = try draft.asset()
+            var hits:[ChartHit] = []
+            let asset = try model.draft.asset(hit:{ hits.append($0) })
+            model.hits = hits
+            if let p = model.firstPoint {
+                model.firstPoint = nil
+                model.pick(p)
+            }
             preview = NSImage(data:asset.png)
             if preview != nil { live?(asset) }
             problem = preview == nil ? "无法生成预览" : ""
         } catch {
+            model.hits = []
             preview = nil
             problem = error.localizedDescription
         }
     }
 
     private var kind: Binding<CourseGraphic.Kind> {
-        Binding(get:{ draft.kind },set:{ next in
-            guard draft.kind != next else { return }
-            drafts[draft.kind] = draft
-            if let saved = drafts[next] { draft = saved; return }
+        Binding(get:{ model.draft.kind },set:{ next in
+            guard model.draft.kind != next else { return }
+            drafts[model.draft.kind] = model.draft
+            if let saved = drafts[next] { model.draft = saved; return }
             let statistics: Set<CourseGraphic.Kind> = [.bar,.line,.pie]
             let branches: Set<CourseGraphic.Kind> = [.tree,.lineage,.mindMap]
-            let reuse = (statistics.contains(next) && statistics.contains(draft.kind)) ||
-                        (branches.contains(next) && branches.contains(draft.kind))
-            let generic = draft.title == draft.kind.rawValue || draft.title == "示例数据"
-            draft = CourseGraphic(kind:next,title:generic ? next.rawValue : draft.title,source:reuse ? draft.source : next.sample)
+            let reuse = (statistics.contains(next) && statistics.contains(model.draft.kind)) ||
+                        (branches.contains(next) && branches.contains(model.draft.kind))
+            let generic = model.draft.title == model.draft.kind.rawValue || model.draft.title == "示例数据"
+            model.draft = CourseGraphic(kind:next,title:generic ? next.rawValue : model.draft.title,source:reuse ? model.draft.source : next.sample)
         })
     }
 
@@ -99,33 +111,43 @@ struct GraphicEditor: View {
         Group {
             if live != nil { inlinePanel } else { insertionPanel }
         }
-        .onAppear { render(); editing = true }
-        .onChange(of:draft) { _,_ in render() }
+        .onAppear { render(); editing = live == nil }
+        .onChange(of:model.draft) { _,_ in model.select(nil); render() }
     }
 
     private var inlinePanel: some View {
         VStack(alignment:.leading,spacing:13) {
-            Text("编辑图表与图示").font(.headline)
+            HStack {
+                Text("图上编辑").font(.headline)
+                Spacer()
+                Button("撤销") { model.undo() }.disabled(model.history.isEmpty)
+                    .keyboardShortcut("z",modifiers:.command)
+                Button("重做") { model.redo() }.disabled(model.future.isEmpty)
+                    .keyboardShortcut("z",modifiers:[.command,.shift])
+            }
+            Text(model.draft.kind == .mindMap ? "点节点改名或增删，拖到另一节点可更改上级。" : "点图中文字或数据直接修改。下方可批量编辑。")
+                .font(.callout).foregroundStyle(.secondary)
+            if !model.error.isEmpty { Text(model.error).foregroundStyle(.red) }
             Picker("类型",selection:kind) {
                 ForEach(CourseGraphic.Kind.allCases,id:\.self) { value in Text(value.rawValue).tag(value) }
             }
-            TextField("标题",text:$draft.title).textFieldStyle(.roundedBorder)
-            Text(draft.kind.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            TextEditor(text:$draft.source).font(.system(size:15,design:.monospaced))
+            TextField("标题",text:$model.draft.title).textFieldStyle(.roundedBorder).disabled(model.active != nil)
+            Text(model.draft.kind.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            TextEditor(text:$model.draft.source).font(.system(size:15,design:.monospaced))
                 .focused($editing).padding(6).background(Color(nsColor:.textBackgroundColor))
                 .overlay(RoundedRectangle(cornerRadius:6).stroke(Color.secondary.opacity(0.3)))
-                .accessibilityLabel("图表数据")
+                .accessibilityLabel("图表数据").disabled(model.active != nil)
             if !problem.isEmpty || !errorMessage.isEmpty {
                 Text(problem.isEmpty ? errorMessage : problem).foregroundStyle(.red).fixedSize(horizontal:false,vertical:true)
             } else {
                 Text("页面实时预览，点“应用”保存本次修改。").font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("还原") { draft = request.original ?? CourseGraphic(); drafts = [:] }
+                Button("还原") { model.draft = request.original ?? CourseGraphic(); drafts = [:] }
                 Spacer()
                 Button("取消") { cancel?() }.keyboardShortcut(.cancelAction)
                 Button("应用") {
-                    do { try apply(draft) } catch { errorMessage = error.localizedDescription }
+                    do { if model.finish() { try apply(model.draft) } } catch { errorMessage = error.localizedDescription }
                 }.buttonStyle(.borderedProminent).disabled(preview == nil)
             }
         }.padding(16).frame(width:320)
@@ -139,16 +161,16 @@ struct GraphicEditor: View {
             }.pickerStyle(.segmented)
             HStack(spacing:20) {
                 VStack(alignment:.leading,spacing:10) {
-                    TextField("标题",text:$draft.title).textFieldStyle(.roundedBorder)
-                    Text(draft.kind.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    TextEditor(text:$draft.source).font(.system(size:15,design:.monospaced))
+                    TextField("标题",text:$model.draft.title).textFieldStyle(.roundedBorder)
+                    Text(model.draft.kind.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    TextEditor(text:$model.draft.source).font(.system(size:15,design:.monospaced))
                         .focused($editing).padding(6).background(Color(nsColor:.textBackgroundColor))
                         .overlay(RoundedRectangle(cornerRadius:6).stroke(Color.secondary.opacity(0.3)))
                         .accessibilityLabel("图表数据")
                     HStack {
-                        Button("填入示例") { draft.source = draft.kind.sample }
+                        Button("填入示例") { model.draft.source = model.draft.kind.sample }
                         Spacer()
-                        Button("还原") { draft = request.original ?? CourseGraphic(); drafts = [:] }
+                        Button("还原") { model.draft = request.original ?? CourseGraphic(); drafts = [:] }
                     }
                 }.frame(width:310)
                 VStack(alignment:.leading,spacing:12) {
@@ -171,7 +193,7 @@ struct GraphicEditor: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(request.target == nil ? "插入" : "应用") {
-                    do { try apply(draft); dismiss() }
+                    do { try apply(model.draft); dismiss() }
                     catch { errorMessage = error.localizedDescription }
                 }.buttonStyle(.borderedProminent).disabled(preview == nil)
             }

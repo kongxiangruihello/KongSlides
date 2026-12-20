@@ -527,7 +527,7 @@ struct EditorView: View {
 
     private func graphicWorkspace(_ request:GraphicRequest) -> some View {
         HStack(spacing:0) {
-            workspace.allowsHitTesting(false)
+            workspace
             Divider()
             GraphicEditor(request:request,live:{ asset in
                 liveGraphic = GraphicCanvasDraft(page:slide,images:deck.images,request:request,asset:asset)
@@ -1167,6 +1167,12 @@ struct EditorView: View {
                 }
                 .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
                 .clipped()
+                .allowsHitTesting(inlineGraphic == nil)
+                .overlay {
+                    if let request = inlineGraphic, let target = slide.objects.first(where:{$0.id == request.target}) {
+                        DirectChartLayer(model:request.session,object:target,scale:scale)
+                    }
+                }
                 .coordinateSpace(name: "slideCanvas")
                 .shadow(color: .black.opacity(0.15), radius: 12, y: 5)
         }
@@ -1327,7 +1333,7 @@ struct EditorView: View {
                                   chooseObject(object.id)
                               }
                           },
-                          edit: {
+                          edit: { point in
                               chooseObject(object.id, extend: false)
                               if object.kind == .text {
                                   selectNewText = false
@@ -1336,7 +1342,9 @@ struct EditorView: View {
                               if object.kind == .table { editTable = object }
                               if object.canEditGraphic {
                                   previewPlayback.stop()
-                                  inlineGraphic = GraphicRequest(page:slide.id, target:object.id, original:object.graphicData)
+                                  let request = GraphicRequest(page:slide.id,target:object.id,original:object.graphicData)
+                                  request.session.firstPoint = ChartCoordinates(object).source(CGPoint(x:point.x/scale,y:point.y/scale))
+                                  inlineGraphic = request
                               }
                           },
                           guide: { offset in
@@ -3254,7 +3262,7 @@ private struct ObjectHitArea: View {
     let images: [UUID: Data]
     let canvas: SlideCanvas
     let select: () -> Void
-    let edit: () -> Void
+    let edit: (CGPoint) -> Void
     let guide: (CGSize) -> Void
     let move: (CGSize) -> Void
     @GestureState private var translation: CGSize? = nil
@@ -3282,7 +3290,7 @@ private struct ObjectHitArea: View {
                     Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
                 }
             }
-            .onTapGesture(count: 2, perform: edit)
+            .onTapGesture(count:2,coordinateSpace:.local,perform:edit)
             .accessibilityHint(object.canEditGraphic ? "双击编辑图表与图示" : "")
             .onTapGesture(perform: select)
             .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("slideCanvas"))

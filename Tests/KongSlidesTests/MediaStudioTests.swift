@@ -152,3 +152,67 @@ extension MediaStudioTests {
         XCTAssertNotNil(NSImage(data:try g.asset().png))
     }
 }
+
+extension MediaStudioTests {
+    func testDirectTargetsInAllGraphics() throws {
+        for kind in CourseGraphic.Kind.allCases {
+            let g = CourseGraphic(kind:kind,title:"示例",source:kind.sample)
+            var hits = [ChartHit]()
+            _ = try g.asset(hit:{hits.append($0)})
+            let rows = try g.rows()
+            XCTAssertEqual(Set(hits.map(\.row)),Set(-1..<rows.count))
+            for h in hits {
+                XCTAssertTrue(h.contains(CGPoint(x:h.box.midX,y:h.box.midY)),kind.rawValue)
+            }
+            let renamed = try g.changing(0,.rename("导论"))
+            XCTAssertEqual(try renamed.rows().first?.label,"导论")
+            XCTAssertEqual(try renamed.rows().map(\.parent),rows.map(\.parent))
+            XCTAssertEqual(try g.changing(-1,.rename("课程")).title,"课程")
+            if [.line,.bar,.pie,.timeline].contains(kind) {
+                XCTAssertTrue(hits.contains { $0.number })
+                XCTAssertTrue(try g.changing(0,.number("1937")).rows().contains { $0.value == 1937 })
+            }
+        }
+    }
+    func testDirectMindMapRelationships() throws {
+        let g = CourseGraphic(kind:.mindMap,source:"中心\n甲,中心\n乙,中心\n丙,甲")
+        let moved = try g.changing(1,.attach(2))
+        XCTAssertEqual(try moved.rows().map(\.level),[0,2,1,3])
+        XCTAssertThrowsError(try moved.changing(2,.attach(3)))
+        XCTAssertEqual(try moved.changing(1,.remove).rows().last?.parent,2-1)
+        XCTAssertEqual(try moved.changing(3,.add(child:true)).rows().last?.parent,3)
+        XCTAssertEqual(try moved.changing(3,.add(child:false)).rows().last?.parent,1)
+        XCTAssertThrowsError(try g.changing(0,.remove))
+        let duplicate = CourseGraphic(kind:.mindMap,source:"中心\n甲,中心\n乙,中心\n丙,甲")
+        XCTAssertThrowsError(try duplicate.changing(2,.rename("甲")))
+    }
+    func testDirectUndoSaveExport() throws {
+        let g = CourseGraphic(kind:.line,source:"甲,5\n乙,9")
+        let model = ChartSession(g)
+        model.select(ChartHit(0,.zero,number:true))
+        model.input = "-1.25"
+        XCTAssertTrue(model.finish())
+        let after = model.draft
+        XCTAssertEqual(try after.rows().first?.value,-1.25)
+        model.undo()
+        XCTAssertEqual(model.draft,g)
+        model.redo()
+        XCTAssertEqual(model.draft,after)
+        let page = Slide()
+        let (initial,id) = try Deck(slides:[page]).applyingGraphic(g,to:GraphicRequest(page:page.id))
+        let (edited,_) = try initial.applyingGraphic(model.draft,to:GraphicRequest(page:page.id,target:id,original:g))
+        let restored = try JSONDecoder().decode(Deck.self,from:JSONEncoder().encode(edited)).validated()
+        let item = restored.slides[0].objects[0]
+        XCTAssertEqual(item.graphicData,after)
+        let coordinates = ChartCoordinates(item)
+        let p = CGPoint(x:321,y:170)
+        let q = coordinates.source(coordinates.local(p))
+        XCTAssertEqual(q.x,p.x,accuracy:0.001)
+        XCTAssertEqual(q.y,p.y,accuracy:0.001)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".pptx")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try PowerPoint.write(restored,to:file)
+        let imported = try PowerPoint.read(file,prepareImage:{$0}).deck
+        XCTAssertFalse(imported.images.isEmpty)
+    }
+}
