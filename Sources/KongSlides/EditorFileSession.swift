@@ -282,6 +282,7 @@ final class EditorFileSession {
         error = nil
         let progress = ImportProgress()
         self.progress = progress
+        let preferred = max(1, homeLibrary.previews[HomeLibrary.path(url)]?.page ?? 1) - 1
         let work = Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -298,9 +299,14 @@ final class EditorFileSession {
             }
             try Task.checkCancellation()
             var imagePreparation = 0.0
-            let imported = try PowerPoint.readForEditor(url, firstPage: { slide, images, canvas in
+            let imported = try PowerPoint.readForEditor(url, preferredIndex: preferred, firstPage: { slide, images, canvas in
                 let preview = ClassroomExport.image(slide, images: images, canvas: canvas, longEdge: 640)
-                Task { @MainActor in progress.preview = preview }
+                Task { @MainActor in
+                    progress.preview = preview
+                    progress.draftID = slide.id
+                    progress.draftPage = slide.importReport?.sourcePage ?? 1
+                    progress.draftNotes = slide.speakerNotes
+                }
             }, imageTime: { imagePreparation += $0 }) { completed, total in
                 guard completed == total || completed % max(1, total / 150) == 0 else { return }
                 Task { @MainActor in
@@ -321,11 +327,18 @@ final class EditorFileSession {
             defer { if operation == request { cancelOpening() } }
             do {
                 let opened = try await work.value
+                while progress.editingDraft && operation == request { try await Task.sleep(for: .milliseconds(50)) }
                 let loadedAt = OpenTiming.now
                 guard operation == request, !work.isCancelled else { return }
                 let destination = url.pathExtension.lowercased() == "kongslides" ? url : nil
                 guard (discardEditsToReload || confirmReplacement()), operation == request, !work.isCancelled else { return }
                 install(opened.deck, at: destination, markEdited: false, stamp: opened.stamp, source: url)
+                if let id = progress.draftID, let index = opened.deck.slides.firstIndex(where: { $0.id == id }),
+                   opened.deck.slides[index].speakerNotes != progress.draftNotes {
+                    var updated = document
+                    updated.deck.slides[index].speakerNotes = progress.draftNotes
+                    edit(updated)
+                }
                 openTiming = OpenTiming(fileName: url.lastPathComponent, pageCount: opened.deck.slides.count,
                                         requestedAt: requestedAt,
                                         readAndConvert: max(0, loadedAt - requestedAt - opened.imagePreparation),

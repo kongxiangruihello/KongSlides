@@ -71,3 +71,57 @@ final class OpenWorkflowTests: XCTestCase {
         try PowerPoint.write(deck, to: URL(fileURLWithPath: path))
     }
 }
+
+extension OpenWorkflowTests {
+    func testLongDeckPriorityCacheAndNativeRewrite() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        for size in [100, 300, 500, 1000] {
+            try autoreleasepool {
+                let input = Deck(slides: (1...size).map { Slide.titleSlide("标题\($0)", subtitle: "课堂") })
+                let url = root.appendingPathComponent("\(size).pptx")
+                try PowerPoint.write(input, to: url)
+                let start = OpenTiming.now
+                var first = "", elapsed = -1.0
+                var counts = [Int]()
+                let deck = try PowerPoint.read(url, progress: { done, _ in counts.append(done) },
+                    preferredIndex: size - 2, firstPage: { slide, _, _ in
+                        first = slide.title
+                        elapsed = OpenTiming.now - start
+                    }, prepareImage: { $0 }).deck
+                let cold = OpenTiming.now - start
+                XCTAssertEqual(first, "标题\(size - 1)")
+                XCTAssertEqual(counts, Array(0...size))
+                XCTAssertEqual(deck.slides.map(\.title), input.slides.map(\.title))
+                let cache = DeckStorage(folder: root.appendingPathComponent("cache\(size)"))
+                try cache.write(deck, groupPages: true)
+                let warm = OpenTiming.now
+                let recovered = try cache.load()
+                print("KONGPERF pages=\(size) priority=\(elapsed) import=\(cold) cache=\(OpenTiming.now - warm)")
+                XCTAssertEqual(recovered, deck)
+                let file = root.appendingPathComponent("\(size).kongslides")
+                var edited = deck
+                edited.slides[size - 1].speakerNotes = String(repeating: "课", count: 65000)
+                try NativeWriter.write(edited, to: file)
+                edited.slides[size - 1].speakerNotes = "短讲稿"
+                try NativeWriter.write(edited, to: file)
+                XCTAssertEqual(try SlidesDocument.readNative(file).deck, edited)
+            }
+        }
+    }
+
+    func testCacheEvictionKeepsCurrentAndTwoRecentDecks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let urls = (0...4).map { root.appendingPathComponent(String(repeating: String($0), count: 64)) }
+        for (i, url) in urls.enumerated() {
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(i * 1000 + 1000))], ofItemAtPath: url.path)
+        }
+        LastImport.prune(root: root, keeping: urls[0])
+        XCTAssertEqual(urls.map { fm.fileExists(atPath: $0.path) }, [true, false, false, true, true])
+    }
+}

@@ -194,6 +194,7 @@ struct EditorView: View {
                 HStack {
                     if let count = progress.total, count > 0 {
                         ProgressView(value: Double(progress.completed), total: Double(count))
+                        if session.opening, progress.draftID != nil { Button("编辑第 \(progress.draftPage) 页讲稿") { progress.editDraft() } }
                         if let data = progress.preview { HomeCover(data: data).frame(width: 102, height: 58) }
                         Text("\(progress.stage) · \(progress.completed) / \(count) 页").monospacedDigit()
                     } else {
@@ -3042,14 +3043,41 @@ final class ImportProgress {
     var completed = 0
     var total: Int?
     var preview: Data?
+    var draftID: UUID?
+    var draftNotes = ""
+    var draftPage = 1
+    var editingDraft = false
+
+    @MainActor func editDraft() {
+        guard draftID != nil, !editingDraft else { return }
+        editingDraft = true
+        defer { editingDraft = false }
+        let alert = NSAlert()
+        alert.messageText = "第 \(draftPage) 页讲稿"
+        alert.informativeText = "课件继续加载。点“应用”后随课件打开，取消打开将放弃本次修改。"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 230))
+        scroll.hasVerticalScroller = true
+        let editor = NSTextView(frame: scroll.contentView.bounds)
+        editor.isRichText = false
+        editor.font = .systemFont(ofSize: 16)
+        editor.isVerticallyResizable = true
+        editor.autoresizingMask = [.width]
+        editor.string = draftNotes
+        scroll.documentView = editor
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "应用")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = editor
+        if alert.runModal() == .alertFirstButtonReturn { draftNotes = editor.string }
+    }
     var stage: String { completed == total ? "正在校验" : "正在导入" }
 }
 
 extension PowerPoint {
-    static func readForEditor(_ url: URL, coverOnly: Bool = false, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
+    static func readForEditor(_ url: URL, coverOnly: Bool = false, preferredIndex: Int = 0, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                               imageTime: ((Double) -> Void)? = nil,
                               progress: ((Int, Int) -> Void)? = nil) throws -> ImportedDeck {
-        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, firstPage: firstPage) { data in
+        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, preferredIndex: preferredIndex, firstPage: firstPage) { data in
             let start = OpenTiming.now
             defer { imageTime?(OpenTiming.now - start) }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

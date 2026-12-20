@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // Keep the existing Codable representation. Large media are encoded in
 // multiples of three bytes, so padding occurs only at the end of each value.
@@ -6,6 +7,7 @@ enum NativeWriter {
     static func write(_ deck: Deck, to destination: URL) throws {
         let initial = NativeDocumentStamp(at: destination)
         let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         var parts = [Data]()
         let marker = "KongSlides-\(UUID().uuidString)-"
         encoder.dataEncodingStrategy = .custom { data, target in
@@ -14,7 +16,8 @@ enum NativeWriter {
             parts.append(data)
         }
         let json = try encoder.encode(deck)
-        guard !parts.isEmpty else {
+        if parts.isEmpty && initial == nil {
+            try Task.checkCancellation()
             try json.write(to: destination, options: .atomic)
             return
         }
@@ -23,8 +26,27 @@ enum NativeWriter {
                                 appropriateFor: destination, create: true)
         defer { try? fm.removeItem(at: folder) }
         let temporary = folder.appendingPathComponent("document")
-        try Data().write(to: temporary, options: .withoutOverwriting)
-        let file = try FileHandle(forWritingTo: temporary)
+        // APFS copy-on-write: the original remains untouched until the final swap.
+        let cloned = initial != nil &&
+            (try? destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map {
+                $0.isRegularFile == true && $0.isSymbolicLink == false
+            } == true && clonefile(destination.path, temporary.path, 0) == 0
+        if !cloned { try Data().write(to: temporary, options: .withoutOverwriting) }
+        let file = try FileHandle(forUpdating: temporary)
+        var offset: UInt64 = 0
+        func append(_ bytes: Data) throws {
+            for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: 65536) {
+                try Task.checkCancellation()
+                let slice = bytes[start..<min(start + 65536, bytes.endIndex)]
+                if cloned {
+                    let previous = try file.read(upToCount: slice.count)
+                    if previous == slice { offset += UInt64(slice.count); continue }
+                    try file.seek(toOffset: offset)
+                }
+                try file.write(contentsOf: slice)
+                offset += UInt64(slice.count)
+            }
+        }
         do {
             let prefix = Data(("\"" + marker).utf8)
             var cursor = json.startIndex
@@ -35,18 +57,19 @@ enum NativeWriter {
                       parts.indices.contains(index), used.insert(index).inserted else {
                     throw CocoaError(.fileWriteUnknown)
                 }
-                try file.write(contentsOf: json[cursor...range.lowerBound])
+                try append(json[cursor...range.lowerBound])
                 let bytes = parts[index]
                 let chunk = 768 * 1024
                 for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: chunk) {
                     try Task.checkCancellation()
                     let stop = min(start + chunk, bytes.endIndex)
-                    try file.write(contentsOf: bytes[start..<stop].base64EncodedData())
+                    try append(bytes[start..<stop].base64EncodedData())
                 }
                 cursor = end
             }
             guard used.count == parts.count else { throw CocoaError(.fileWriteUnknown) }
-            try file.write(contentsOf: json[cursor...])
+            try append(json[cursor...])
+            if cloned { try file.truncate(atOffset: offset) }
             try file.synchronize()
             try file.close()
         } catch {

@@ -169,7 +169,7 @@ struct DeckStorage {
     }
 }
 
-// Retain only the latest large PPTX. A cache miss or corrupt cache always falls back to import.
+// Retain up to three recent large PPTX caches. A cache miss or corrupt cache always falls back to import.
 enum LastImport {
     static let queue = DispatchQueue(label: "KongSlides.LastImport", qos: .utility)
     private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Import-v2")
@@ -182,7 +182,11 @@ enum LastImport {
     static func load(_ key: String) -> Deck? {
         let folder = root.appendingPathComponent(key)
         guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("current").path) else { return nil }
-        return queue.sync { try? DeckStorage(folder: folder).load() }
+        return queue.sync {
+            guard let deck = try? DeckStorage(folder: folder).load() else { return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: folder.path)
+            return deck
+        }
     }
     static func remember(_ deck: Deck, key: String) {
         guard deck.slides.count >= 100 else { return }
@@ -196,9 +200,27 @@ enum LastImport {
             }
             guard let space = try? fm.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber,
                   space.int64Value >= Int64(bytes) + 2_147_483_648 else { return }
-            try? fm.removeItem(at: root)
             let folder = root.appendingPathComponent(key)
-            try? DeckStorage(folder: folder).write(deck, groupPages: true)
+            do {
+                if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
+                try DeckStorage(folder: folder).write(deck, groupPages: true)
+            } catch { try? fm.removeItem(at: folder); return }
+            prune(root: root, keeping: folder)
+        }
+    }
+
+    static func prune(root: URL, keeping current: URL) {
+        let fm = FileManager.default
+        let entries = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let others = entries.filter {
+            $0.lastPathComponent != current.lastPathComponent && $0.lastPathComponent.count == 64 &&
+            $0.lastPathComponent.allSatisfy { $0.isHexDigit }
+        }.sorted {
+            func modified(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
+            return modified($0) > modified($1)
+        }
+        for stale in others.dropFirst(2) {
+            try? fm.removeItem(at: stale)
         }
     }
 }

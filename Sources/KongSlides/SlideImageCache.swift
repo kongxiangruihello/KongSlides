@@ -51,15 +51,24 @@ final class SlideImageCache: @unchecked Sendable {
     func preload(_ deck: Deck, positions: [Int]) {
         let ids = positions.filter { deck.slides.indices.contains($0) }
             .flatMap { deck.slides[$0].objects.compactMap(\.imageID) }
-        let assets = ids.prefix(16).compactMap { id in deck.images[id].map { (id, $0) } }
+        var seen = Set<UUID>()
+        var assets = [(UUID, Data)]()
+        var remaining = 24 * 1024 * 1024
+        for id in ids where seen.insert(id).inserted {
+            guard let data = deck.images[id], data.count <= remaining else { continue }
+            assets.append((id, data))
+            remaining -= data.count
+            if assets.count == 8 { break }
+        }
+        let planned = assets
         pendingLock.withLock {
             pending?.cancel()
             guard !constrained, !assets.isEmpty else { pending = nil; return }
             pending = Task.detached(priority: .utility) { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                for (id, data) in assets {
+                for (id, data) in planned {
                     if Task.isCancelled { break }
-                    _ = self?.picture(data, id: id, thumbnail: false)
+                    _ = autoreleasepool { self?.picture(data, id: id, thumbnail: false) }
                 }
             }
         }
