@@ -50,3 +50,36 @@ final class AcademicStudioTests: XCTestCase {
         XCTAssertEqual(snap.delta,CGSize(width:20,height:20))
     }
 }
+
+extension AcademicStudioTests {
+    func testColumnPPTXImportAndProtectedOriginal() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pptx")
+        defer { try? FileManager.default.removeItem(at:file) }
+        var page = Slide.titleSlide("古典文献",subtitle:"提要")
+        page.objects[0].typeOptions = AcademicType(columns:2,gap:12)
+        page.objects[1].typeOptions = AcademicType(vertical:true)
+        try PowerPoint.write(Deck(slides:[page]),to:file)
+        let imported = try PowerPoint.read(file,prepareImage: { $0 }).deck
+        let objects = imported.slides[0].objects.filter { $0.kind == .text }
+        XCTAssertEqual(objects.first?.typeOptions?.columns,2)
+        XCTAssertEqual(objects.last?.typeOptions?.vertical,true)
+        let before = try Data(contentsOf:file)
+        var draft = imported
+        draft.academicMasters = [AcademicMaster()]
+        let source = SourcePresentation(url:file,stamp:try XCTUnwrap(NativeDocumentStamp(at:file)),original:imported)
+        XCTAssertThrowsError(try source.saveOriginal(draft))
+        XCTAssertEqual(try Data(contentsOf:file),before)
+    }
+    func testLockedAndNonTextRemainIntact() throws {
+        var page = Slide.titleSlide("文献",subtitle:"导读")
+        page.objects[0].locked = true
+        let original = page
+        var master = AcademicMaster()
+        master.capture(page,canvas:.widescreen)
+        master.apply(&page,canvas:.widescreen,reset:true)
+        XCTAssertEqual(page.objects[0],original.objects[0])
+        XCTAssertEqual(page.objects[2].color,original.objects[2].color)
+        XCTAssertEqual(page.objects[1].text,original.objects[1].text)
+        XCTAssertEqual(master.slots.count,2)
+    }
+}

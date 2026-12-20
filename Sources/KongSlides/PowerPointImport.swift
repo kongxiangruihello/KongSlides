@@ -41,6 +41,7 @@ extension PowerPoint {
                      progress: ((Int, Int) -> Void)? = nil,
                      useIndexedArchive: Bool = true,
                      coverOnly: Bool = false,
+                     preferredIndex: Int = 0,
                      firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                      prepareImage: (Data) -> Data?) throws -> ImportedDeck {
         try Task.checkCancellation()
@@ -86,7 +87,7 @@ extension PowerPoint {
         var readableSlides = 0
         func readSlide(_ index: Int, _ slideID: XMLElement) throws {
             try Task.checkCancellation()
-            defer { progress?(index + 1, slideIDs.count) }
+            defer { progress?(draft.slides.count, slideIDs.count) }
             var diagnostics: [ImportDiagnostic] = []
             func note(_ kind: ImportDiagnostic.Kind, _ detail: String, object: UUID? = nil,
                       impact: ImportDiagnostic.Impact? = nil) {
@@ -565,14 +566,19 @@ extension PowerPoint {
             }
             slide.importReport = SlideImportReport(sourceName: source, sourcePage: index + 1, diagnostics: diagnostics)
             draft.slides.append(slide)
-            if index == 0 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
+            if draft.slides.count == 1 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
         }
         let count = coverOnly ? 1 : slideIDs.count
         draft.slides.reserveCapacity(count)
-        for index in 0..<count {
+        let priority = count >= 100 && (0..<count).contains(preferredIndex) ? preferredIndex : 0
+        if priority != 0 {
+            try autoreleasepool { try readSlide(priority, slideIDs[priority]) }
+        }
+        for index in 0..<count where priority == 0 || index != priority {
             // Release temporary Foundation XML nodes and layout objects between pages.
             try autoreleasepool { try readSlide(index, slideIDs[index]) }
         }
+        if priority != 0 { let first = draft.slides.removeFirst(); draft.slides.insert(first, at: priority) }
         guard readableSlides > 0 else { throw PowerPointReadError.invalidPart("未找到可读取的幻灯片") }
         return ImportedDeck(deck: try draft.validated(), totalPages: slideIDs.count)
     }
