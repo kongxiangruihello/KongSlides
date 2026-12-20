@@ -181,20 +181,65 @@ struct SourcePresentation {
         guard NativeDocumentStamp(at: url) == stamp, let zip = PowerPointZipIndex(url: url), zip.canPreserve else {
             throw Rebuild(reason: "原件已改变、无法读取或含有不能安全改写的签名或控件。")
         }
+        let oldIDs = original.slides.map(\.id)
+        let newIDs = deck.slides.map(\.id)
         guard deck.pageCanvas == original.pageCanvas, deck.images == original.images,
-              deck.slides.map(\.id) == original.slides.map(\.id) else {
-            throw Rebuild(reason: "页序、页面尺寸或图片资源已改变。")
+              oldIDs.count == newIDs.count, Set(oldIDs).count == oldIDs.count,
+              Set(oldIDs) == Set(newIDs) else {
+            throw Rebuild(reason: "页面集合、页面尺寸或图片资源已改变。")
         }
         var changes = [String: Data]()
+        let positions = Dictionary(uniqueKeysWithValues: oldIDs.enumerated().map { ($0.element, $0.offset) })
         var count = 0
-        for (index, pair) in Swift.zip(original.slides, deck.slides).enumerated() where pair.0 != pair.1 {
+        if newIDs != oldIDs {
+            // Only reorder slide IDs. Never rename parts or retarget relationships.
+            let issue = Rebuild(reason: "无法核对原始页序或分节信息，不能安全调整页序。")
+            let path = "ppt/presentation.xml"
+            guard let bytes = try zip.part(path, maximum: 4 << 20, optional: false) else { throw issue }
+            let doc = try xml(bytes)
+            guard let root = doc.rootElement(), !root.xmlString.contains("sectionLst"),
+                  !root.xmlString.contains("sldRg"), let list = root.child("sldIdLst"),
+                  let relBytes = try zip.part("ppt/_rels/presentation.xml.rels", maximum: 4 << 20, optional: false),
+                  let relRoot = try xml(relBytes).rootElement() else { throw issue }
+            let nodes = list.children(named: "sldId")
+            guard nodes.count == oldIDs.count else { throw issue }
+            var targets = [String:String]()
+            for rel in relRoot.children(named: "Relationship") {
+                guard let key = rel.attribute(forName: "Id")?.stringValue,
+                      let target = rel.attribute(forName: "Target")?.stringValue,
+                      targets[key] == nil else { throw issue }
+                targets[key] = target
+            }
+            var seen = Set<String>()
+            for (i, node) in nodes.enumerated() {
+                guard let key = node.attribute(forName: "r:id")?.stringValue,
+                      let target = targets[key], let part = original.slides[i].sourcePart as String?,
+                      seen.insert(part).inserted, target == "/" + part || "ppt/" + target == part else { throw issue }
+            }
+            let indices = nodes.map { $0.index }
+            let copies = try newIDs.map { id -> XMLElement in
+                guard let i = positions[id], let copy = nodes[i].copy() as? XMLElement else { throw issue }
+                return copy
+            }
+            for (index, copy) in Swift.zip(indices, copies) { list.replaceChild(at: index, with: copy) }
+            let saved = doc.xmlData
+            guard let result = try xml(saved).rootElement()?.child("sldIdLst"),
+                  result.children(named: "sldId").map({ $0.attribute(forName: "r:id")?.stringValue }) ==
+                    copies.map({ $0.attribute(forName: "r:id")?.stringValue }) else { throw issue }
+            changes[path] = saved
+            count = Swift.zip(oldIDs, newIDs).filter { $0.0 != $0.1 }.count
+        }
+        for (index, slide) in deck.slides.enumerated() {
+            guard let oldIndex = positions[slide.id] else { throw Rebuild(reason: "原始页面无法定位。") }
+            let pair = (original.slides[oldIndex], slide)
+            if pair.0 == pair.1 { continue }
             try Task.checkCancellation()
             let parts = try patch(pair.0, pair.1, zip: zip, number: index + 1)
             for (key, data) in parts {
                 guard changes[key] == nil else { throw Rebuild(reason: "多个页面共用同一部件。") }
                 changes[key] = data
             }
-            if !parts.isEmpty { count += 1 }
+            if !parts.isEmpty && oldIndex == index { count += 1 }
         }
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
