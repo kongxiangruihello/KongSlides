@@ -403,9 +403,11 @@ extension PowerPoint {
                     }
                     object.kind = .image
                     object.imageID = imageIDs[imagePath]
-                    if let video = element.child("nvPicPr")?.child("nvPr")?.child("videoFile") {
+                    if let mask = element.child("spPr")?.child("prstGeom")?.value("prst"),
+                       ["ellipse","roundRect","diamond"].contains(mask) { object.presetShape = mask }
+                    if let video = element.child("nvPicPr")?.child("nvPr")?.child("videoFile") ?? element.child("nvPicPr")?.child("nvPr")?.child("audioFile") {
                         if let ref = video.officeRelationship("link"), let link = layer.links[ref],
-                           link.type == "video",
+                           ["audio","video"].contains(link.type),
                            let format = SlideMovie.Format(rawValue: (link.path as NSString).pathExtension.lowercased()),
                            let bytes = try archive.recover({
                                try archive.movie(link.path)
@@ -413,7 +415,7 @@ extension PowerPoint {
                                note(.image, "第 \(index + 1) 页视频 \(label)：\(error.localizedDescription)")
                            }), !bytes.isEmpty {
                             object.movie = SlideMovie(format: format, bytes: bytes)
-                            object.objectName = "视频 · " + label
+                            object.objectName = (format.audio ? "音频 · " : "视频 · ") + label
                         } else {
                             note(.image, "「\(label)」的视频为外链、格式不支持或超出导入限制（单个 1 GB，视频合计 4 GB），仅保留封面。")
                         }

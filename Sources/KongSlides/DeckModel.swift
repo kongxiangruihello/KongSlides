@@ -202,7 +202,9 @@ struct SlideImportReport: Codable, Equatable {
 }
 
 struct SlideMovie: Codable, Equatable {
-    enum Format: String, Codable { case mp4, mov, m4v }
+    enum Format: String, Codable { case mp4, mov, m4v, mp3, m4a, wav
+        var audio: Bool { [.mp3, .m4a, .wav].contains(self) }
+    }
     static let maxBytes = 1024 * 1024 * 1024
     static func accepts(_ count: Int) -> Bool { (1...maxBytes).contains(count) }
     let format: Format
@@ -251,6 +253,9 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var teachingRole: String?
     var nestedGroups: [UUID]?
     var typeOptions: AcademicType?
+    var playbackOptions: ClipOptions?
+    var graphicData: CourseGraphic?
+    var vectorPDF: Data?
 
     var isLocked: Bool { locked == true }
 
@@ -292,7 +297,7 @@ struct SlideObject: Codable, Identifiable, Equatable {
         if let objectName, !objectName.isEmpty { return objectName }
         switch kind {
         case .text: return text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框"
-        case .image: return movie == nil ? "图片" : "视频"
+        case .image: return movie == nil ? "图片" : (movie?.format.audio == true ? "音频" : "视频")
         case .rectangle: return "矩形"
         case .table: return "表格"
         case .connector: return "连接线"
@@ -429,7 +434,7 @@ struct Deck: Codable, Equatable {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                 }
-                guard object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
+                guard object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,
                       object.characterStyle?.isValid != false, object.pictureCrop?.isValid != false,

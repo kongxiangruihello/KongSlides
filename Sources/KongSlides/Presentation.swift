@@ -122,6 +122,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         preferredConsole = (NSApp.keyWindow?.screen ?? NSScreen.main)?.displayID
         preferredProjection = NSScreen.screens.first { $0.displayID != preferredConsole }?.displayID
         configureDisplays()
+        playAutomaticClip()
 
         keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = event.window,
@@ -193,8 +194,15 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             noteIndex = 0
             if !visited.contains(position) { visited.append(position) }
         }
+        let changed = index != position
         index = position
         warmPages()
+        if changed { playAutomaticClip() }
+    }
+
+    private func playAutomaticClip() {
+        guard active, !projectionBlanked, let object = movies.first(where: { $0.playbackOptions?.automatic == true }) else { return }
+        playMovie(object)
     }
 
     private func warmPages() {

@@ -73,7 +73,20 @@ enum SlideDrawing {
                     context.translateBy(x: -rect.midX, y: -rect.midY)
                 }
                 context.clip(to: rect)
-                context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: object.pictureCrop?.imageRect(inside: rect) ?? rect)
+                if let shape = object.presetShape {
+                    context.addPath(OfficeDrawing.path(shape, in:rect))
+                    context.clip()
+                }
+                let target = object.pictureCrop?.imageRect(inside: rect) ?? rect
+                if let data = object.vectorPDF,
+                   (object.pictureAppearance?.brightness ?? 0) == 0, (object.pictureAppearance?.contrast ?? 0) == 0,
+                   let provider = CGDataProvider(data:data as CFData), let doc = CGPDFDocument(provider),
+                   let page = doc.page(at:1) {
+                    context.concatenate(page.getDrawingTransform(.mediaBox, rect:target, rotate:0, preserveAspectRatio:false))
+                    context.drawPDFPage(page)
+                } else {
+                    context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: target)
+                }
                 context.restoreGState()
             case .text:
                 drawText(object, in: rect, context: context)

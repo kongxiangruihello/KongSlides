@@ -127,7 +127,7 @@ enum PowerPoint {
                         if let movie = object.movie {
                             let file = "video-\(number)-\(id).\(movie.format.rawValue)"
                             all.append(Part("ppt/media/" + file, bytes: movie.bytes))
-                            links.append(("video", "../media/" + file))
+                            links.append((movie.format.audio ? "audio" : "video", "../media/" + file))
                             links.append(("media", "../media/" + file))
                         }
                         members += picture(object, id: id, relationship: poster)
@@ -202,6 +202,9 @@ enum PowerPoint {
         <Default Extension="png" ContentType="image/png"/>
         <Default Extension="mp4" ContentType="video/mp4"/>
         <Default Extension="mov" ContentType="video/quicktime"/>
+        <Default Extension="mp3" ContentType="audio/mpeg"/>
+        <Default Extension="m4a" ContentType="audio/mp4"/>
+        <Default Extension="wav" ContentType="audio/wav"/>
         <Default Extension="m4v" ContentType="video/x-m4v"/>
         \(types)</Types>
         """))
@@ -343,7 +346,7 @@ enum PowerPoint {
             : """
             <p:cNvPr id="\(id)" name="Video \(id)"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
-            <p:nvPr><a:videoFile r:link="rId\(relationship + 1)"/><p:extLst>
+            <p:nvPr><a:\(object.movie?.format.audio == true ? "audioFile" : "videoFile") r:link="rId\(relationship + 1)"/><p:extLst>
             <p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" r:embed="rId\(relationship + 2)"/></p:ext>
             </p:extLst></p:nvPr>
             """

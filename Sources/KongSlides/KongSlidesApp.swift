@@ -100,6 +100,7 @@ struct EditorView: View {
     @State private var notesFocus = false
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
+    @State private var mediaSheet = false
     @State private var academicSheet = false
     @AppStorage("academic.grid") private var academicGrid = false
     @AppStorage("academic.step") private var academicStep = 20.0
@@ -342,6 +343,14 @@ struct EditorView: View {
                 var copy = original
                 copy.importedTitle = name + "（恢复）"
                 return session.replace(with: copy, markEdited: true)
+            }
+        }
+        .sheet(isPresented: $mediaSheet) {
+            MediaStudio(initial: deck, page: index, selected: objectID) { updated, chosen in
+                previewPlayback.stop()
+                document.deck = updated
+                additionalObjects = []
+                objectID = chosen
             }
         }
         .sheet(isPresented: $academicSheet) {
@@ -606,6 +615,8 @@ struct EditorView: View {
                     Button("打开课件快照…", action: openDeckSnapshot)
                 }
                 Section("专业编辑") {
+                    Button("媒体与学术图示…") { focusCanvas(); previewPlayback.stop(); mediaSheet = true }
+                        .keyboardShortcut("g", modifiers: [.command,.option,.shift])
                     Button("母版、排版与绘图…") { focusCanvas(); academicSheet = true }
                         .keyboardShortcut("m", modifiers: [.command, .option, .shift])
                     Toggle("标尺与网格", isOn: $academicGrid)

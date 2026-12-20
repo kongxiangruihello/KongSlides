@@ -8,9 +8,12 @@ final class MoviePlayback: ObservableObject {
     private var file: URL?
     private var pending: NSKeyValueObservation?
 
+    private var observer: NSObjectProtocol?
     deinit { stop() }
 
     func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         pending = nil
         player?.pause()
         player?.cancelPendingPrerolls()
@@ -31,7 +34,20 @@ final class MoviePlayback: ObservableObject {
             try movie.bytes.write(to: url, options: .atomic)
             file = url
             id = object.id
-            player = AVPlayer(url: url)
+            let active = AVPlayer(url: url)
+            let clip = object.playbackOptions ?? ClipOptions()
+            if let item = active.currentItem {
+                if clip.end > 0 { item.forwardPlaybackEndTime = CMTime(seconds:clip.end,preferredTimescale:600) }
+                if clip.start > 0 { active.seek(to:CMTime(seconds:clip.start,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero) }
+                if clip.loop {
+                    observer = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object:item, queue:.main) { [weak active] _ in
+                        guard let active, active.currentItem != nil else { return }
+                        active.seek(to:CMTime(seconds:clip.start,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+                        active.play()
+                    }
+                }
+            }
+            player = active
             return player
         } catch {
             NSSound.beep()
@@ -42,8 +58,10 @@ final class MoviePlayback: ObservableObject {
     func toggle(_ object: SlideObject) {
         guard let player = prepare(object) else { return }
         if player.timeControlStatus != .paused { player.pause(); return }
-        if let item = player.currentItem, item.duration.isNumeric, item.currentTime() >= item.duration {
-            player.seek(to: .zero)
+        let clip = object.playbackOptions ?? ClipOptions()
+        if let item = player.currentItem, item.duration.isNumeric,
+           item.currentTime().seconds >= clip.limit(item.duration.seconds) - 0.02 || item.currentTime().seconds < clip.start {
+            player.seek(to: CMTime(seconds:clip.start,preferredTimescale:600), toleranceBefore:.zero,toleranceAfter:.zero)
         }
         player.play()
     }
@@ -66,7 +84,8 @@ final class MoviePlayback: ObservableObject {
         pending = nil
         func move(_ active: AVPlayer) {
             guard let duration = active.currentItem?.duration.seconds, duration.isFinite else { return }
-            let seconds = target.seconds(current: active.currentTime().seconds, duration: duration)
+            let clip = object.playbackOptions ?? ClipOptions()
+            let seconds = clip.start + target.seconds(current: active.currentTime().seconds-clip.start, duration: clip.limit(duration)-clip.start)
             active.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero)
         }
@@ -133,9 +152,10 @@ struct MovieBar: View {
         let active = player
         let playing = (active?.timeControlStatus ?? .paused) != .paused
         let length = active?.currentItem?.duration.seconds ?? 0
-        let duration = length.isFinite ? max(0, length) : 0
+        let clip = object.playbackOptions ?? ClipOptions()
+        let duration = length.isFinite ? max(0, clip.limit(length)-clip.start) : 0
         let time = active?.currentTime().seconds ?? 0
-        let current = time.isFinite ? max(0, time) : 0
+        let current = time.isFinite ? max(0, time-clip.start) : 0
         let muted = active?.isMuted == true || active?.volume == 0
         return HStack(spacing: 4) {
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放") {
@@ -201,7 +221,7 @@ struct MovieSurface: View {
         let barX: CGFloat = min(canvas.width - margin, max(margin, x))
         let barY: CGFloat = bottom + 44 <= canvas.height ? bottom + 23 : max(19, min(canvas.height - 19, bottom - 24))
         ZStack(alignment: .topLeading) {
-            if playback.id == object.id, let player = playback.player {
+            if playback.id == object.id, object.movie?.format.audio != true, let player = playback.player {
                 ProjectionPlayerView(player: player).frame(width: width, height: height)
                     .allowsHitTesting(false).position(x: x, y: y)
             }
