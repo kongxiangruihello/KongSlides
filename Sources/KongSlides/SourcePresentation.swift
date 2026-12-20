@@ -192,7 +192,7 @@ struct SourcePresentation {
         }
         let oldIDs = original.slides.map(\.id)
         let newIDs = deck.slides.map(\.id)
-        guard deck.pageCanvas == original.pageCanvas, deck.images == original.images,
+        guard deck.academicMasters == original.academicMasters, deck.pageCanvas == original.pageCanvas, deck.images == original.images,
               oldIDs.count == newIDs.count, Set(oldIDs).count == oldIDs.count,
               Set(oldIDs) == Set(newIDs) else {
             throw Rebuild(reason: "页面集合、页面尺寸或图片资源已改变。")

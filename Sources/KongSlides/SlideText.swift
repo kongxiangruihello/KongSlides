@@ -15,6 +15,10 @@ enum SlideText {
     }
 
     static func draw(_ object: SlideObject, in rect: CGRect, context: CGContext) {
+        if let options = object.typeOptions, options.special {
+            _ = flow(object, in: rect, options: options, context: context)
+            return
+        }
         let frame = frame(object, text: attributed(object), in: rect)
         context.saveGState()
         defer { context.restoreGState() }
@@ -113,6 +117,9 @@ enum SlideText {
     }
 
     static func isClipped(_ object: SlideObject) -> Bool {
+        if let options = object.typeOptions, options.special {
+            return !flow(object, in: CGRect(origin: .zero, size: object.frame.size), options: options, context: nil)
+        }
         let text = attributed(object)
         let content = frame(object, text: text, in: CGRect(origin: .zero, size: object.frame.size))
         let visible = CTFrameGetVisibleStringRange(content)
@@ -194,6 +201,7 @@ enum SlideText {
             }
             offset = end + 1
         }
+        academicAttributes(result, object)
         return result
     }
 
@@ -257,6 +265,7 @@ enum SlideText {
             }
             if count > 0 { result.addAttribute(.paragraphStyle, value: paragraph, range: range) }
         }
+        academicAttributes(result, object)
         return result
     }
 }
@@ -315,5 +324,73 @@ extension SlideText {
         }
         guard let first = result.first, result.count > 1 else { return nil }
         return (first, Array(result.dropFirst()))
+    }
+}
+
+extension SlideText {
+    private static func academicAttributes(_ result: NSMutableAttributedString, _ object: SlideObject) {
+        guard result.length > 0 else { return }
+        let range = NSRange(location: 0, length: result.length)
+        if let western = object.textLayout?.westernFont, !western.isEmpty {
+            let snapshot = NSAttributedString(attributedString: result)
+            snapshot.enumerateAttribute(.font, in: range) { value, section, _ in
+                guard let font = value as? NSFont else { return }
+                let traits = NSFontManager.shared.traits(of: font)
+                let substitute = SlideFonts.typeface(western, size: font.pointSize, bold: traits.contains(.boldFontMask), italic: traits.contains(.italicFontMask))
+                let str = snapshot.string as NSString
+                var start: Int?
+                for i in section.location...NSMaxRange(section) {
+                    if i < NSMaxRange(section), str.character(at: i) < 128 {
+                        if start == nil { start = i }
+                    } else if let begin = start {
+                        result.addAttribute(.font, value: substitute, range: NSRange(location: begin, length: i - begin))
+                        start = nil
+                    }
+                }
+            }
+        }
+        if object.typeOptions?.compact == true {
+            let str = result.string as NSString
+            let punctuation = "，。；：？！、）」』》”"
+            for i in 0..<max(0, result.length - 1) {
+                if punctuation.utf16.contains(str.character(at: i)), punctuation.utf16.contains(str.character(at: i+1)) {
+                    result.addAttribute(.kern, value: -0.25 * object.fontSize, range: NSRange(location: i, length: 1))
+                }
+            }
+        }
+    }
+
+    private static func flow(_ object: SlideObject, in rect: CGRect, options: AcademicType, context: CGContext?) -> Bool {
+        let text = NSMutableAttributedString(attributedString: attributed(object))
+        if text.length == 0 { return true }
+        let insets = object.textLayout?.insets ?? .init()
+        let width = rect.width - insets.left - insets.right
+        let height = rect.height - insets.top - insets.bottom
+        let count = options.vertical ? 1 : options.columns
+        let column = (width - CGFloat(count-1) * options.gap) / CGFloat(count)
+        guard column > 0, height > 0 else { return false }
+        var attrs: CFDictionary?
+        if options.vertical {
+            text.addAttribute(.verticalGlyphForm, value: 1, range: NSRange(location: 0, length: text.length))
+            attrs = [kCTFrameProgressionAttributeName as String: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+        }
+        let setter = CTFramesetterCreateWithAttributedString(text)
+        let scale = options.width / 100
+        var start = 0
+        for i in 0..<count where start < text.length {
+            let box = CGRect(x: 0, y: 0, width: column / scale, height: height)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), CGPath(rect: box, transform: nil), attrs)
+            if let cg = context {
+                cg.saveGState()
+                cg.translateBy(x: rect.minX + insets.left + CGFloat(i) * (column + options.gap), y: rect.minY + insets.bottom)
+                cg.scaleBy(x: scale, y: 1)
+                cg.clip(to: box)
+                cg.textMatrix = .identity
+                CTFrameDraw(frame, cg)
+                cg.restoreGState()
+            }
+            start += CTFrameGetVisibleStringRange(frame).length
+        }
+        return start >= text.length
     }
 }

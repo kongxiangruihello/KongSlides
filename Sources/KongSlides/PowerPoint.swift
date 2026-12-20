@@ -246,7 +246,7 @@ enum PowerPoint {
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Text \(id)"/>
         <p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
         <p:spPr>\(geometry(object))<a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>
-        <p:txBody><a:bodyPr lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="\(object.textLayout?.noWrap == true ? "none" : "square")" anchor="\(object.textLayout?.anchor ?? "t")"><a:noAutofit/></a:bodyPr>
+        <p:txBody><a:bodyPr numCol="\(object.typeOptions?.columns ?? 1)" spcCol="\(emu(object.typeOptions?.gap ?? 0))" vert="\(object.typeOptions?.vertical == true ? "eaVert" : "horz")" lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="\(object.textLayout?.noWrap == true ? "none" : "square")" anchor="\(object.textLayout?.anchor ?? "t")"><a:noAutofit/></a:bodyPr>
         <a:lstStyle/>\(paragraphs(object.text, fontSize: object.fontSize, bold: object.bold, color: object.color, layout: object.textLayout, object: object))
         </p:txBody></p:sp>
         """
@@ -370,7 +370,7 @@ enum PowerPoint {
             let style = style ?? rich?.baseTextStyle
             let size = Int(((style?.size ?? fontSize) * 100).rounded())
             let font = style?.usesSystemFont == true ? nil : style?.fontName ?? layout?.fontName
-            let latin = attribute(font ?? "Arial")
+            let latin = attribute(layout?.westernFont ?? font ?? "Arial")
             let eastAsian = attribute(font ?? "+mn-ea")
             let baseline = Int(((style?.baseline ?? 0) * 100_000).rounded())
             let bold = (style?.bold ?? bold) ? 1 : 0

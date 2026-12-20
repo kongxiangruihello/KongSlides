@@ -100,6 +100,9 @@ struct EditorView: View {
     @State private var notesFocus = false
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
+    @State private var academicSheet = false
+    @AppStorage("academic.grid") private var academicGrid = false
+    @AppStorage("academic.step") private var academicStep = 20.0
     @State private var fontReplacementSheet = false
     @State private var formatText: SlideObject?
     @State private var editTable: SlideObject?
@@ -339,6 +342,13 @@ struct EditorView: View {
                 var copy = original
                 copy.importedTitle = name + "（恢复）"
                 return session.replace(with: copy, markEdited: true)
+            }
+        }
+        .sheet(isPresented: $academicSheet) {
+            AcademicStudio(initial: deck, page: index, selection: selectedObjects, pages: selectedPages) { result in
+                document.deck = result
+                objectID = nil
+                additionalObjects = []
             }
         }
         .sheet(isPresented: $canvasSheet) {
@@ -594,6 +604,11 @@ struct EditorView: View {
                     Button("课件恢复…") { recoverySheet = true }
                     Button("保存命名快照…", action: saveDeckSnapshot)
                     Button("打开课件快照…", action: openDeckSnapshot)
+                }
+                Section("专业编辑") {
+                    Button("母版、排版与绘图…") { focusCanvas(); academicSheet = true }
+                        .keyboardShortcut("m", modifiers: [.command, .option, .shift])
+                    Toggle("标尺与网格", isOn: $academicGrid)
                 }
                 Section("课堂与放映") {
                     Button("自定义放映顺序…") { classroomSheet = .shows }
@@ -1044,6 +1059,11 @@ struct EditorView: View {
                         }
                     ForEach(slide.objects.filter { !$0.isLocked && !hiddenObjects.contains($0.id) }) { object in
                         objectOverlay(object, scale: scale)
+                    }
+                    if academicGrid {
+                        AcademicGrid(step: academicStep, scale: scale)
+                            .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
+                            .allowsHitTesting(false)
                     }
                     if let guide = canvasSnap { canvasGuides(guide, scale: scale) }
                     if let locatedObject, let located = slide.objects.first(where: { $0.id == locatedObject }),
@@ -2525,8 +2545,10 @@ struct EditorView: View {
         let moving = selectedObjects.contains(id) ? selectedObjects : [id]
         let frame = slide.objects.filter { moving.contains($0.id) }.reduce(CGRect.null) { $0.union($1.frame) }
         let anchors = slide.objects.filter { !moving.contains($0.id) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true }.map(\.frame)
-        return CanvasSnap.move(frame.isNull ? object.frame : frame, by: delta,
+        var snap = CanvasSnap.move(frame.isNull ? object.frame : frame, by: delta,
                                anchors: anchors + [CGRect(origin: .zero, size: deck.pageCanvas.size)], tolerance: 6)
+        if academicGrid { snap.applyGrid(frame, step: academicStep) }
+        return snap
     }
 
     @ViewBuilder
