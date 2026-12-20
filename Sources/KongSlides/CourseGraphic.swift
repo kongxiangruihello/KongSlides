@@ -65,7 +65,7 @@ struct CourseGraphic: Codable, Equatable {
         var hint: String {
             switch self {
             case .timeline: return "每行写 年份,事件。公元前用负数，按年份排序。"
-            case .mindMap: return "首行写中心主题，其余每行写「分支，所属主题」。名称不能重复，上级写在前面，最多 12 个节点。"
+            case .mindMap: return "首行写中心主题，其余每行写「分支，所属主题」。可重名，优先关联上方最近的同名主题。"
             case .tree,.lineage: return "第一行是根节点，其余每行写 名称,上级名称。上级须先出现。"
             case .flow: return "每行一个步骤，按输入顺序连接。"
             default: return "每行写 名称,数值，可从表格粘贴两列。"
@@ -80,7 +80,57 @@ struct CourseGraphic: Codable, Equatable {
         var errorDescription: String? { message }
     }
     struct Row { var label:String; var value: Double = 0; var parent:Int?; var level = 0 }
+    private func mindRows() throws -> [Row] {
+        var rows = [Row]()
+        var parents = [String]()
+        var numbers = [Int]()
+        var firstIndex = [String:Int]()
+        let separators = CharacterSet(charactersIn:",，\t")
+        for (offset,line) in source.split(omittingEmptySubsequences:false,whereSeparator:\.isNewline).enumerated() {
+            let text = String(line).trimmingCharacters(in:.whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            var parts = text.components(separatedBy:separators).map { $0.trimmingCharacters(in:.whitespaces) }
+            while parts.last == "" { parts.removeLast() }
+            guard let name = parts.first, !name.isEmpty, parts.count <= 2,
+                  !rows.isEmpty || parts.count == 1 else {
+                throw Issue(message:"第 \(offset+1) 行格式有误。首行只写中心主题，其余行写「分支，所属主题」。")
+            }
+            if firstIndex[name] == nil { firstIndex[name] = rows.count }
+            parents.append(parts.count == 2 ? parts[1] : "")
+            numbers.append(offset+1)
+            rows.append(Row(label:name))
+        }
+        guard !rows.isEmpty else { throw Issue(message:"请输入中心主题。") }
+        var previous = [rows[0].label:0]
+        var children = Array(repeating:[Int](),count:rows.count)
+        for i in rows.indices.dropFirst() {
+            let name = parents[i]
+            guard let parent = (name.isEmpty ? Optional(0) : (previous[name] ?? firstIndex[name])) else {
+                throw Issue(message:"第 \(numbers[i]) 行找不到所属主题「\(name)」。")
+            }
+            rows[i].parent = parent
+            children[parent].append(i)
+            previous[rows[i].label] = i
+        }
+        var queue = [0]
+        var cursor = 0
+        while cursor < queue.count {
+            let i = queue[cursor]
+            cursor += 1
+            let level = rows[i].level+1
+            for j in children[i] {
+                rows[j].level = level
+                queue.append(j)
+            }
+        }
+        if let i = rows.indices.dropFirst().first(where:{ rows[$0].level == 0 }) {
+            throw Issue(message:"第 \(numbers[i]) 行的上级关系存在循环，请检查「\(rows[i].label)」的所属主题。")
+        }
+        return rows
+    }
+
     func rows() throws -> [Row] {
+        if kind == .mindMap { return try mindRows() }
         let lines = source.split(whereSeparator:\.isNewline)
         guard (1...12).contains(lines.count), title.count <= 30 else { throw Issue(message:"请输入 1 至 12 行，标题不超过 30 个字。") }
         var result:[Row] = []
@@ -204,17 +254,20 @@ struct CourseGraphic: Codable, Equatable {
                     let node = layout[i], r = node.box
                     let color = i == 0 ? ink : colors[node.branch % colors.count]
                     let primary = rows[i].level <= 1
-                    fill(r,color,10)
-                    if !primary { fill(r.insetBy(dx:1.5,dy:1.5),"FFFFFF",9) }
+                    let radius = min(10,min(r.width,r.height)*0.35)
+                    let border = min(1.5,radius*0.4)
+                    let textWidth = r.width-min(10,r.width*0.12)
+                    fill(r,color,radius)
+                    if !primary { fill(r.insetBy(dx:border,dy:border),"FFFFFF",radius-border) }
                     let name = rows[i].label
                     let font = i == 0 ? 24.0 : (primary ? 20.0 : 18.0)
                     let fg = primary ? "FFFFFF" : ink
                     if Double(name.count)*font > r.width && name.count > 3 {
                         let split = (name.count+1)/2
                         let dy = min(font*0.59,r.height*0.22)
-                        label(String(name.prefix(split)),r.midX,r.midY+dy,r.width-10,min(font,dy*1.65),fg)
-                        label(String(name.dropFirst(split)),r.midX,r.midY-dy,r.width-10,min(font,dy*1.65),fg)
-                    } else { label(name,r.midX,r.midY,r.width-10,min(font,r.height*0.65),fg) }
+                        label(String(name.prefix(split)),r.midX,r.midY+dy,textWidth,min(font,dy*1.65),fg)
+                        label(String(name.dropFirst(split)),r.midX,r.midY-dy,textWidth,min(font,dy*1.65),fg)
+                    } else { label(name,r.midX,r.midY,textWidth,min(font,r.height*0.65),fg) }
                 }
             case .tree,.lineage,.flow:
                 let levels = kind == .flow ? (n+3)/4 : 1+(rows.map(\.level).max() ?? 0)
@@ -273,7 +326,14 @@ extension CourseGraphic {
         }
         var weight = Array(repeating:1,count:rows.count)
         var depth = rows.map(\.level)
-        for i in rows.indices.reversed() where !children[i].isEmpty {
+        var order = [0]
+        var cursor = 0
+        while cursor < order.count {
+            let i = order[cursor]
+            cursor += 1
+            order.append(contentsOf:children[i])
+        }
+        for i in order.reversed() where !children[i].isEmpty {
             weight[i] = children[i].reduce(0) { $0 + weight[$1] }
             depth[i] = children[i].map { depth[$0] }.max() ?? 0
         }
@@ -291,20 +351,21 @@ extension CourseGraphic {
             let dy = 410.0 / Double(totals[side])
             let w = min(218,dx*0.81)
             let h = min(58,dy*0.78)
-            func place(_ i:Int,_ first:Int,_ branch:Int) {
+            var stack = [(Int,Int,Int)]()
+            var start = 0
+            for i in sides[side] {
+                stack.append((i,start,i-1))
+                start += weight[i]
+            }
+            while let (i,first,branch) = stack.popLast() {
                 let x = 480 + direction*(84 + (Double(rows[i].level)-0.5)*dx)
                 let y = 437 - (Double(first)+Double(weight[i])/2)*dy
                 nodes[i] = MindNode(box:CGRect(x:x-w/2,y:y-h/2,width:w,height:h),branch:branch)
                 var offset = first
                 for j in children[i] {
-                    place(j,offset,branch)
+                    stack.append((j,offset,branch))
                     offset += weight[j]
                 }
-            }
-            var offset = 0
-            for i in sides[side] {
-                place(i,offset,i-1)
-                offset += weight[i]
             }
         }
         return nodes

@@ -67,7 +67,7 @@ extension MediaStudioTests {
         XCTAssertGreaterThan(nodes[1].box.midX,nodes[0].box.midX)
         XCTAssertEqual(nodes[3].branch,nodes[2].branch)
         XCTAssertEqual(nodes[4].branch,nodes[1].branch)
-        for source in ["根\n子,不存在","根\n根,根","根\n子,根\n子,根","根,上级"] {
+        for source in ["根\n子,不存在","根\n甲,乙\n乙,甲","根\n子,子","根,上级"] {
             XCTAssertThrowsError(try CourseGraphic(kind:.mindMap,source:source).rows())
         }
     }
@@ -117,5 +117,38 @@ extension MediaStudioTests {
         deck.slides[0].objects[0].locked = true
         XCTAssertThrowsError(try deck.applyingGraphic(graph,to:edit))
         XCTAssertFalse(SlideObject(kind:.image).canEditGraphic)
+    }
+}
+
+extension MediaStudioTests {
+    func testMindMapFlexibleInput() throws {
+        let source = CourseGraphic.Kind.mindMap.sample + "\n因材施教2,教育，\n因材施教,教育，  \n论语，经典\n经典\n子路,因材施教"
+        let g = CourseGraphic(kind:.mindMap,title:String(repeating:"学",count:40),source:source)
+        let rows = try g.rows()
+        XCTAssertEqual(rows.count,16)
+        XCTAssertEqual(rows[11].parent,4)
+        XCTAssertEqual(rows[12].parent,4)
+        XCTAssertEqual(rows[13].parent,14)
+        XCTAssertEqual(rows[14].parent,0)
+        XCTAssertEqual(rows[15].parent,12)
+        XCTAssertEqual(rows[13].level,2)
+        let layout = CourseGraphic.mindLayout(rows)
+        XCTAssertEqual(layout[13].branch,layout[14].branch)
+        XCTAssertNotNil(try g.asset().pdf)
+        let restored = try JSONDecoder().decode(CourseGraphic.self,from:JSONEncoder().encode(g))
+        XCTAssertEqual(restored,g)
+    }
+
+    func testMindMapLargeAndDeep() throws {
+        let deep = (["0"] + (1...5000).map { "\($0),\($0-1)" }).joined(separator:"\n")
+        let rows = try CourseGraphic(kind:.mindMap,source:deep).rows()
+        XCTAssertEqual(rows.last?.level,5000)
+        let nodes = CourseGraphic.mindLayout(rows)
+        XCTAssertEqual(nodes.count,5001)
+        XCTAssertTrue(nodes.allSatisfy { $0.box.width > 0 && $0.box.maxX <= 960 })
+        let source = (["中心"] + (1...128).map { "分支\($0)，中心，" } + [String(repeating:"学",count:32)]).joined(separator:"\r\n")
+        let g = CourseGraphic(kind:.mindMap,source:source)
+        XCTAssertEqual(try g.rows().count,130)
+        XCTAssertNotNil(NSImage(data:try g.asset().png))
     }
 }
