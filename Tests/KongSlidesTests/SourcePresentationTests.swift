@@ -86,3 +86,34 @@ extension SourcePresentationTests {
         XCTAssertEqual(try Data(contentsOf: destination), previous)
     }
 }
+
+extension SourcePresentationTests {
+    func testSaveOriginalMakesRecoverableBackupAndRefusesStaleSession() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("课程.pptx")
+        try PowerPoint.write(Deck(slides: [.titleSlide("孔子", subtitle: "仁")]), to: source)
+        let bytes = try Data(contentsOf: source)
+        let opened = try PowerPoint.read(source, prepareImage: { $0 }).deck
+        let session = SourcePresentation(url: source, stamp: try XCTUnwrap(NativeDocumentStamp(at: source)), original: opened)
+        var change = opened
+        change.slides[0].objects[0].replaceText(with: "孟子")
+        let (stamp, backup, audit) = try session.saveOriginal(change)
+        XCTAssertEqual(try Data(contentsOf: backup), bytes)
+        XCTAssertTrue(audit.differences.isEmpty)
+        XCTAssertEqual(try PowerPoint.read(source, prepareImage: { $0 }).deck.slides[0].title, "孟子")
+        let saved = try Data(contentsOf: source)
+        XCTAssertThrowsError(try session.saveOriginal(opened))
+        let current = SourcePresentation(url: source, stamp: stamp, original: change)
+        var unsupported = change
+        unsupported.slides.append(.titleSlide("荀子", subtitle: "礼"))
+        XCTAssertThrowsError(try current.saveOriginal(unsupported))
+        XCTAssertEqual(try Data(contentsOf: source), saved)
+        let (_, secondBackup, _) = try current.saveOriginal(opened)
+        XCTAssertEqual(try Data(contentsOf: secondBackup), saved)
+        XCTAssertEqual(try Data(contentsOf: backup), bytes)
+        XCTAssertNotEqual(backup, secondBackup)
+    }
+}
