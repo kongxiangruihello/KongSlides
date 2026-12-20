@@ -2,15 +2,19 @@ import XCTest
 @testable import KongSlides
 
 final class LectureMotionTests:XCTestCase {
-    func testParagraphAndReverse() {
+    func testParagraphAndReverse() throws {
         var slide = Slide.titleSlide("甲\n乙",subtitle:"注")
         slide.objects[0].buildEffect = LectureEffect(kind:.paragraph)
         slide.objects[1].buildEffect = LectureEffect(kind:.vanish,trigger:.after,order:1,delay:1)
         let plan = LecturePlan(slide)
         XCTAssertEqual(plan.count,2)
-        XCTAssertEqual(plan.frame(slide,step:0,elapsed:10).0.objects.map(\.text),["注"])
-        XCTAssertEqual(plan.frame(slide,step:2,elapsed:2).0.objects.map(\.text),["甲\n乙"])
-        XCTAssertEqual(plan.frame(slide,step:1,elapsed:3).0.objects.map(\.text),["甲","注"])
+        let decoration = try XCTUnwrap(slide.objects.first(where: { $0.kind == .rectangle }))
+        for step in [0,1,2,1,0] {
+            XCTAssertTrue(plan.frame(slide,step:step,elapsed:3).0.objects.contains(decoration))
+        }
+        XCTAssertEqual(plan.frame(slide,step:0,elapsed:10).0.objects.filter { $0.kind == .text }.map(\.text),["注"])
+        XCTAssertEqual(plan.frame(slide,step:2,elapsed:2).0.objects.filter { $0.kind == .text }.map(\.text),["甲\n乙"])
+        XCTAssertEqual(plan.frame(slide,step:1,elapsed:3).0.objects.filter { $0.kind == .text }.map(\.text),["甲","注"])
     }
     func testTogether() {
         var slide = Slide.titleSlide("甲",subtitle:"注")
