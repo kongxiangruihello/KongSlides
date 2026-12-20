@@ -210,12 +210,12 @@ struct CourseGraphic: Codable, Equatable {
                     } else {
                         let y = (a.y+b.y)/2
                         line(a,CGPoint(x:a.x,y:y),colors[0]); line(CGPoint(x:a.x,y:y),CGPoint(x:b.x,y:y),colors[0]); line(CGPoint(x:b.x,y:y),b,colors[0])
-                        if kind == .flow { label("▼",b.x,b.y+h/2+13,20,18,colors[0]) }
+                        if kind == .flow { label("▼",b.x,Double(b.y)+h/2+13,20,18,colors[0]) }
                     }
                 }
                 for i in rows.indices {
                     let p = centers[i], w = widths[i]
-                    fill(CGRect(x:p.x-w/2,y:p.y-h/2,width:w,height:h),i == 0 ? colors[1] : colors[0],7)
+                    fill(CGRect(x:Double(p.x)-w/2,y:Double(p.y)-h/2,width:w,height:h),i == 0 ? colors[1] : colors[0],7)
                     label(rows[i].label,p.x,p.y,w-12,min(21,h*0.72),"FFFFFF")
                 }
             }
