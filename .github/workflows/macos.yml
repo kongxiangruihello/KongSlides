@@ -60,8 +60,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_0500:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.5.0')
+  publish_0600:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.6.0')
     needs: windows_pptx
     permissions:
       contents: write
@@ -76,19 +76,19 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="0.5.0" and p["CFBundleVersion"]=="49"'
-          mv KongSlides-macOS-preview.zip KongSlides-0.5.0-macOS-preview.zip
-          if gh release view v0.5.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="0.6.0" and p["CFBundleVersion"]=="50"'
+          mv KongSlides-macOS-preview.zip KongSlides-0.6.0-macOS-preview.zip
+          if gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v0.5.0 KongSlides-0.5.0-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.5.0' --notes '更多 → 母版、排版与绘图。新增课件多母版、个人母版库、中文竖排和分栏、字距与内边距、标尺网格、对象与组合、矩形运算和线组绘制。请另存原生课件保留母版关联。PPTX 导出保留页面外观的常用属性，曲线由线段构成。Apple 芯片，macOS 15 及以上。'
+            gh release create v0.6.0 KongSlides-0.6.0-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.6.0' --notes '更多 → 媒体与学术图示。新增可改数据的统计图、时间轴、谱系、层级和流程图。支持音频、播放片段、图片替换与裁剪、静态 SVG、表格配色和公式符号。原生课件保存图示数据及播放范围。PPTX 包含完整媒体，请在分享前检查。Apple 芯片，macOS 15 及以上。'
           fi
-          gh release view v0.5.0 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v0.5.0 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.5.0-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
-          local_hash=$(sha256sum KongSlides-0.5.0-macOS-preview.zip | cut -d ' ' -f1)
+          gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.6.0-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
+          local_hash=$(sha256sum KongSlides-0.6.0-macOS-preview.zip | cut -d ' ' -f1)
           for delay in 0 5 10 20 30 45; do
             sleep "$delay"
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v0.5.0" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v0.5.0/KongSlides-0.5.0-macOS-preview.zip"))'; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v0.6.0" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v0.6.0/KongSlides-0.6.0-macOS-preview.zip"))'; then
               echo "Verified app update URL and SHA-256: $local_hash"
               exit 0
             fi

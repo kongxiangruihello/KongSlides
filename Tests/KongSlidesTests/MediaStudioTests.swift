@@ -42,3 +42,17 @@ final class MediaStudioTests:XCTestCase {
         XCTAssertEqual(result.slides[0].objects.first?.presetShape,"ellipse")
     }
 }
+
+extension MediaStudioTests {
+    func testStaticSVGAndUnsupportedReferences() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".svg")
+        defer { try? FileManager.default.removeItem(at:file) }
+        let source = #"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100" viewBox="0 0 240 100"><rect width="240" height="100" fill="navy"/></svg>"#
+        try Data(source.utf8).write(to:file)
+        let drawing = try StudioAsset.read(file)
+        XCTAssertNotNil(drawing.pdf)
+        XCTAssertNotNil(NSImage(data:drawing.png))
+        try Data("<svg><script/></svg>".utf8).write(to:file)
+        XCTAssertThrowsError(try StudioAsset.read(file))
+    }
+}

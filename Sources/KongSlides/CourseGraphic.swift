@@ -113,7 +113,7 @@ struct CourseGraphic: Codable, Equatable {
         let n = rows.count
         let colors = ["285C64","B05434","678C9F","B89244","576559","85608C","3969AC","934653","429484","A8714B","7E799D","758C42"]
         let ink = "233443"
-        return try StudioAsset.make(size:CGSize(width:960,height:540)) { cg,box in
+        func render(_ cg:CGContext,_ box:CGRect) {
             func fill(_ r:CGRect,_ color:String,_ radius:Double = 0) {
                 cg.setFillColor(Palette.color(color).cgColor)
                 cg.addPath(CGPath(roundedRect:r,cornerWidth:radius,cornerHeight:radius,transform:nil)); cg.fillPath()
@@ -168,7 +168,8 @@ struct CourseGraphic: Codable, Equatable {
                         cg.closePath(); cg.setFillColor(Palette.color(colors[i]).cgColor); cg.fillPath()
                     }
                     angle = next
-                    let y = 240+(Double(n-1)/2-Double(i))*min(46,380/Double(n))
+                    let pitch:Double = min(46.0,380.0/Double(n))
+                    let y:Double = 240.0 + (Double(n-1)*0.5-Double(i))*pitch
                     fill(CGRect(x:530,y:y-8,width:16,height:16),colors[i],3)
                     label(row.label,658,y,200,19); label(row.value.formatted(),802,y,78,17)
                     label(String(format:"%.1f%%",row.value/sum*100),884,y,74,17)
@@ -190,7 +191,10 @@ struct CourseGraphic: Codable, Equatable {
                 var widths = Array(repeating:0.0,count:n)
                 let h = min(58,dy*0.63)
                 for level in 0..<levels {
-                    let indices = rows.indices.filter { kind == .flow ? $0/4 == level : rows[$0].level == level }
+                    let indices = rows.indices.filter { (i:Int) -> Bool in
+                        if kind == .flow { return i / 4 == level }
+                        return rows[i].level == level
+                    }
                     let dx = 890.0 / Double(indices.count)
                     for (k,i) in indices.enumerated() {
                         let j = kind == .flow && level%2 == 1 ? indices.count-1-k : k
@@ -216,5 +220,6 @@ struct CourseGraphic: Codable, Equatable {
                 }
             }
         }
+        return try StudioAsset.make(size:CGSize(width:960,height:540),draw:render)
     }
 }
