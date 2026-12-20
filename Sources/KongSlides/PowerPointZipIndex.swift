@@ -135,3 +135,29 @@ struct PowerPointZipIndex {
         return output
     }
 }
+
+extension PowerPointZipIndex {
+    // Check all unedited package members, including opaque chart workbooks,
+    // embedded fonts, masters, animations on other slides and external links.
+    func preserves(_ original: Self, except edits: Set<String>) throws -> Bool {
+        guard Set(files.keys) == Set(original.files.keys), canPreserve else { return false }
+        for (name, entry) in original.files where !edits.contains(name) {
+            try Task.checkCancellation()
+            guard let other = files[name], entry.size == other.size,
+                  entry.checksum == other.checksum, entry.method == other.method,
+                  entry.packedSize == other.packedSize,
+                  let lhs = original.payload(entry), let rhs = payload(other),
+                  lhs == rhs else { return false }
+        }
+        return true
+    }
+
+    private func payload(_ entry: Entry) -> Data? {
+        let offset = entry.offset
+        guard offset >= 0, offset <= directory - 30 else { return nil }
+        func word(_ i: Int) -> Int { Int(archive[i]) + 256 * Int(archive[i + 1]) }
+        let start = offset + 30 + word(offset + 26) + word(offset + 28)
+        guard start <= directory, entry.packedSize <= directory - start else { return nil }
+        return archive[start..<(start + entry.packedSize)]
+    }
+}
