@@ -215,7 +215,7 @@ struct DirectChartLayer:View {
                         .frame(width:width)
                         .position(x:max(width/2+3,min(geo.size.width-width/2-3,c.x)),
                                   y:max(40,min(geo.size.height-48,c.y+(hit.row >= 0 ? 15 : 0))))
-                        .id(hit)
+                        .id("\(hit.row)-\(hit.number)-\(hit.box.midX)-\(hit.box.midY)")
                 }
             }
         }
