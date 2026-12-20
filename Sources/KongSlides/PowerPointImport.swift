@@ -41,7 +41,6 @@ extension PowerPoint {
                      progress: ((Int, Int) -> Void)? = nil,
                      useIndexedArchive: Bool = true,
                      coverOnly: Bool = false,
-                     preferredIndex: Int = 0,
                      firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
                      prepareImage: (Data) -> Data?) throws -> ImportedDeck {
         try Task.checkCancellation()
@@ -87,7 +86,7 @@ extension PowerPoint {
         var readableSlides = 0
         func readSlide(_ index: Int, _ slideID: XMLElement) throws {
             try Task.checkCancellation()
-            defer { progress?(draft.slides.count, slideIDs.count) }
+            defer { progress?(index + 1, slideIDs.count) }
             var diagnostics: [ImportDiagnostic] = []
             func note(_ kind: ImportDiagnostic.Kind, _ detail: String, object: UUID? = nil,
                       impact: ImportDiagnostic.Impact? = nil) {
@@ -513,6 +512,16 @@ extension PowerPoint {
                     object.bold = imported.bold
                     object.color = imported.color
                     object.textLayout = imported.layout
+                    if let body = textBody.child("bodyPr") {
+                        let count = Int(body.value("numCol") ?? "1") ?? 1
+                        let upright = body.value("vert") == "eaVert"
+                        if upright || (2...3).contains(count) {
+                            let gap = min(200, max(0, (body.number("spcCol") ?? 0) * factor))
+                            object.typeOptions = AcademicType(columns: upright ? 1 : count, gap: gap, vertical: upright)
+                        } else if count > 3 {
+                            note(.text, "多于三栏的文字按单栏显示。", object: object.id)
+                        }
+                    }
                     if text == authoredText, let first = imported.runs.first,
                        first.baseline != 0 || first.characterStyle != nil || imported.runs.contains(where: { !$0.matchesStyle(first) }) {
                         object.textRuns = imported.runs
@@ -556,19 +565,14 @@ extension PowerPoint {
             }
             slide.importReport = SlideImportReport(sourceName: source, sourcePage: index + 1, diagnostics: diagnostics)
             draft.slides.append(slide)
-            if draft.slides.count == 1 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
+            if index == 0 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
         }
         let count = coverOnly ? 1 : slideIDs.count
         draft.slides.reserveCapacity(count)
-        let priority = count >= 100 && (0..<count).contains(preferredIndex) ? preferredIndex : 0
-        if priority != 0 {
-            try autoreleasepool { try readSlide(priority, slideIDs[priority]) }
-        }
-        for index in 0..<count where priority == 0 || index != priority {
+        for index in 0..<count {
             // Release temporary Foundation XML nodes and layout objects between pages.
             try autoreleasepool { try readSlide(index, slideIDs[index]) }
         }
-        if priority != 0 { let first = draft.slides.removeFirst(); draft.slides.insert(first, at: priority) }
         guard readableSlides > 0 else { throw PowerPointReadError.invalidPart("未找到可读取的幻灯片") }
         return ImportedDeck(deck: try draft.validated(), totalPages: slideIDs.count)
     }

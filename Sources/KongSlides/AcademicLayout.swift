@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import AppKit
 import UniformTypeIdentifiers
 
@@ -144,7 +145,13 @@ struct AcademicGrid: View {
 enum StudioGeometry {
     // Partition along both shapes' boundaries. Each cell is either wholly in or wholly out.
     static func combine(_ a: SlideObject, _ b: SlideObject, mode: Int) -> [SlideObject] {
-        guard [a,b].allSatisfy({ $0.kind == .rectangle && ($0.presetShape ?? "rect") == "rect" && ($0.pictureAppearance?.angle ?? 0) == 0 && $0.hollow != true }) else { return [] }
+        guard (0...3).contains(mode) else { return [] }
+        for shape: SlideObject in [a,b] {
+            guard shape.kind == SlideObject.Kind.rectangle else { return [] }
+            guard shape.presetShape == nil || shape.presetShape == "rect" else { return [] }
+            guard (shape.pictureAppearance?.angle ?? 0.0) == 0.0 else { return [] }
+            if shape.hollow == true { return [] }
+        }
         let xs = Set([a.frame.minX,a.frame.maxX,b.frame.minX,b.frame.maxX]).sorted()
         let ys = Set([a.frame.minY,a.frame.maxY,b.frame.minY,b.frame.maxY]).sorted()
         let group = UUID()
@@ -438,7 +445,7 @@ struct AcademicStudio: View {
                 }
                 Spacer()
                 Text("\(Int(master.slots[i].rect.width*100))% × \(Int(master.slots[i].rect.height*100))%")
-                Button("插入空框") { insertSlot(master.slots[i]) }.disabled(master.slots[i].kind != .text)
+                Button("按框插入") { insertSlot(master.slots[i]) }
             }
         }
         Picker("范围",selection:$scope) {
@@ -455,9 +462,27 @@ struct AcademicStudio: View {
         guard master.valid else { message = "请检查母版参数"; return }
         let c = draft.pageCanvas, r = slot.rect
         var o = SlideObject(x:r.minX*c.width, y:r.minY*c.height, width:max(1,r.width*c.width), height:max(1,r.height*c.height), text:slot.role)
-        master.style(&o,role:slot.role)
+        o.kind = slot.kind
+        switch slot.kind {
+        case .text: master.style(&o, role:slot.role)
+        case .table:
+            let cells = (0..<9).map { SlideTable.Cell(row:$0/3,column:$0%3,bold:$0<3) }
+            o.table = SlideTable(columns:[1,1,1],rows:[1,1,1],cells:cells)
+        case .image:
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.image]
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL,nil),
+                  let image = PhotoStorage.thumbnail(source), let data = PhotoStorage.png(image) else {
+                message = "图片读取失败"; return
+            }
+            let key = UUID()
+            draft.images[key] = data; o.imageID = key
+        case .rectangle: o.color = master.accent
+        case .connector: return
+        }
         draft.slides[page].objects.append(o)
-        ids = [o.id]; reload(); changed("已插入文本占位框")
+        ids = [o.id]; reload(); changed("已按母版位置插入对象")
     }
     @ViewBuilder var typography: some View {
         HStack {

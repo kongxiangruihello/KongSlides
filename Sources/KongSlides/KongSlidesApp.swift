@@ -1150,7 +1150,8 @@ struct EditorView: View {
     private func ungroup(_ group: UUID) {
         var updated = slide
         for index in updated.objects.indices where updated.objects[index].groupID == group {
-            updated.objects[index].groupID = nil
+            updated.objects[index].groupID = updated.objects[index].nestedGroups?.last
+            _ = updated.objects[index].nestedGroups?.popLast()
         }
         document.deck.slides[index] = updated
     }
@@ -1765,6 +1766,9 @@ struct EditorView: View {
         var next = newSlide
         next.objects = next.objects.map { SlideCanvas.widescreen.fitting($0, into: deck.pageCanvas) }
         next.section = slide.section
+        if let key = slide.masterKey, let linked = deck.academicMasters?.first(where: { $0.id == key }) {
+            linked.apply(&next, canvas: deck.pageCanvas, reset: true)
+        }
         document.deck.slides.insert(next, at: index + 1)
         selectPages([next.id])
     }
@@ -1999,7 +2003,11 @@ struct EditorView: View {
     }
 
     private func addObject(_ object: SlideObject) {
-        document.deck.slides[index].objects.append(object)
+        var inserted = object
+        if inserted.kind == .text, let key = slide.masterKey, let linked = deck.academicMasters?.first(where: { $0.id == key }) {
+            linked.style(&inserted, role: "正文")
+        }
+        document.deck.slides[index].objects.append(inserted)
         objectID = object.id
         pageCommands = false
     }
