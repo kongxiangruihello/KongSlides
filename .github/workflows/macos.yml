@@ -35,6 +35,7 @@ jobs:
           app=dist/KongSlides.app/Contents/MacOS/KongSlides
           otool -L "$app" | grep '/AVKit.framework/'
           nm -u "$app" > /tmp/kongslides-imports.txt
+          if grep -E 'AVAudioRecorder|AVCaptureDevice' /tmp/kongslides-imports.txt; then exit 1; fi
           grep 'OBJC_CLASS_.*AVPlayerView' /tmp/kongslides-imports.txt
           if grep 'VideoPlayer' /tmp/kongslides-imports.txt; then exit 1; fi
       - name: Archive preview
@@ -60,8 +61,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_0700:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.7.0')
+  publish_0701:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 0.7.1')
     needs: windows_pptx
     permissions:
       contents: write
@@ -76,19 +77,19 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="0.7.0" and p["CFBundleVersion"]=="51"'
-          mv KongSlides-macOS-preview.zip KongSlides-0.7.0-macOS-preview.zip
-          if gh release view v0.7.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="0.7.1" and p["CFBundleVersion"]=="52" and "NSMicrophoneUsageDescription" not in p'
+          mv KongSlides-macOS-preview.zip KongSlides-0.7.1-macOS-preview.zip
+          if gh release view v0.7.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v0.7.0 KongSlides-0.7.0-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.7.0' --notes '更多 → 课堂与放映。新增动画排序、逐段显示、转场预览、教师屏布局与改字、激光笔、聚光灯和局部放大。可选麦克风录音及课堂时间线。请保存原生课件保留完整动画，PPTX 支持基础转场和单击出现、消失。Apple 芯片，macOS 15 及以上。'
+            gh release create v0.7.1 KongSlides-0.7.1-macOS-preview.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 0.7.1' --notes '已移除课堂录制、录音时间线和麦克风权限请求。保留动画、转场、教师屏、临时画笔及音视频播放。Apple 芯片，macOS 15 及以上。'
           fi
-          gh release view v0.7.0 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v0.7.0 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.7.0-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
-          local_hash=$(sha256sum KongSlides-0.7.0-macOS-preview.zip | cut -d ' ' -f1)
+          gh release view v0.7.1 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v0.7.1 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-0.7.1-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
+          local_hash=$(sha256sum KongSlides-0.7.1-macOS-preview.zip | cut -d ' ' -f1)
           for delay in 0 5 10 20 30 45; do
             sleep "$delay"
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v0.7.0" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v0.7.0/KongSlides-0.7.0-macOS-preview.zip"))'; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v0.7.1" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v0.7.1/KongSlides-0.7.1-macOS-preview.zip"))'; then
               echo "Verified app update URL and SHA-256: $local_hash"
               exit 0
             fi

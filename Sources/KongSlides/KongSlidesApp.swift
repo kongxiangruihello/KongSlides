@@ -634,7 +634,6 @@ struct EditorView: View {
                 }
                 Section("课堂与放映") {
                     Button("动画与转场…") { focusCanvas(); effectsSheet = true }
-                    Button("录制课堂并放映…") { beginRecordedShow() }
                     Button("自定义放映顺序…") { classroomSheet = .shows }
                     Button("课后回顾…") { classroomSheet = .review }.disabled(deck.classroomReview == nil)
                     Button("排练放映并计时…", action: startRehearsal)
@@ -2530,24 +2529,6 @@ struct EditorView: View {
             }
         case .benchmark: PerformanceBenchmarkView(deck: deck)
         case .toolbar: FormattingToolbarSettings()
-        }
-    }
-
-    private func beginRecordedShow() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.message = "选择保存位置。将录制麦克风声音并记录翻页、动画和笔迹，请先征得参与者同意。"
-        panel.prompt = "录音并放映"
-        let source = documentIdentity
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        Task { @MainActor in
-            guard await AVCaptureDevice.requestAccess(for:.audio) else { linkedError = "请在系统设置中允许麦克风访问。"; return }
-            guard session.identity == source else { return }
-            startClassroomShow(fromCurrent:true)
-            do { try presenter.record(in:folder) }
-            catch { presenter.stop(); linkedError = error.localizedDescription }
         }
     }
 

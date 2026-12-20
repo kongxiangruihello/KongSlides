@@ -2,14 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>NSMicrophoneUsageDescription</key><string>仅在选择录制课堂时，录制讲解并保存到指定文件夹。</string>
     <key>CFBundleIdentifier</key><string>com.kongslides.app</string>
     <key>CFBundleName</key><string>KongSlides</string>
     <key>CFBundleExecutable</key><string>KongSlides</string>
     <key>CFBundleIconFile</key><string>KongSlides.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
-    <key>CFBundleVersion</key><string>51</string>
+    <key>CFBundleShortVersionString</key><string>0.7.1</string>
+    <key>CFBundleVersion</key><string>52</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>CFBundleDocumentTypes</key>

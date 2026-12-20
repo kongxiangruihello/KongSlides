@@ -32,7 +32,6 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published var buildSince = Date()
     @Published var pointerMode = 0
     @Published var focus = CGPoint(x:0.5,y:0.5)
-    @Published private(set) var recording: LectureRecording?
     private var correction: ((UUID,UUID,String,String)->Bool)?
     var builds:Int { deck.slides.indices.contains(index) ? LecturePlan(deck.slides[index]).count : 0 }
     func correct(_ page:UUID,_ id:UUID,_ value:String) -> Bool {
@@ -42,24 +41,6 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         deck.slides[index].objects[i].replaceText(with:value)
         buildStep = min(buildStep,builds)
         return true
-    }
-    func record(in folder:URL) throws {
-        guard active else { return }
-        recording = try LectureRecording(folder)
-        mark("start")
-    }
-    func mark(_ event:String) {
-        guard let recording, active else { return }
-        do { try recording.add(event,index,deck.slides[index].id,buildStep,event == "stroke" ? ink.last : nil) }
-        catch {
-            endRecording()
-            NSApp.presentError(error)
-        }
-    }
-    func endRecording() {
-        let old = recording
-        recording = nil
-        old?.finish()
     }
     @Published private(set) var index = 0
     @Published private(set) var regularReturnIndex: Int?
@@ -216,10 +197,9 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         if delta == 1 && buildStep < builds || delta == -1 && buildStep > 0 {
             buildStep += delta
             buildSince = delta < 0 ? .distantPast : Date()
-            mark("step")
         } else if let next = sequentialIndex(delta) {
             go(to: next)
-            if delta < 0 && builds > 0 { buildStep = builds; buildSince = .distantPast; mark("step") }
+            if delta < 0 && builds > 0 { buildStep = builds; buildSince = .distantPast }
         }
     }
 
@@ -243,7 +223,6 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         if changed {
             buildStep = 0; buildSince = Date()
             focus = CGPoint(x:0.5,y:0.5)
-            mark("page")
             playAutomaticClip()
         }
     }
@@ -286,7 +265,6 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func stop() {
-        mark("stop"); endRecording()
         correction = nil; pointerMode = 0
         stopMovie()
         recordRehearsalElapsed()
@@ -659,8 +637,7 @@ private struct ProjectionTools: View {
     @ObservedObject var session: PresentationController
 
     var body: some View {
-        Menu(session.recording == nil ? "放映工具" : "● 录音中") {
-            if session.recording != nil { Button("停止录音") { session.mark("stop"); session.endRecording() } }
+        Menu("放映工具") {
             ForEach(Array(["关闭指示","激光笔","聚光灯","局部放大"].indices),id:\.self) { n in
                 Button(["关闭指示","激光笔","聚光灯","局部放大"][n]) {
                     session.drawingEnabled = false; session.pointerMode = n
@@ -677,7 +654,7 @@ private struct ProjectionTools: View {
             Button(session.drawingEnabled ? "停用临时画笔（P）" : "启用临时画笔（P）") {
                 session.pointerMode = 0; session.drawingEnabled.toggle()
             }
-            Button("清除本页笔迹") { session.mark("clear"); session.ink.removeAll() }.disabled(session.ink.isEmpty)
+            Button("清除本页笔迹") { session.ink.removeAll() }.disabled(session.ink.isEmpty)
         }
     }
 }
@@ -716,7 +693,7 @@ private struct PresentationInk: View {
                                     lastStroke = session.ink.count - 1
                                 }
                             }
-                            .onEnded { _ in session.mark("stroke"); lastStroke = nil })
+                            .onEnded { _ in lastStroke = nil })
                 }
             }
         }
@@ -820,29 +797,4 @@ private struct CorrectionForm:View {
             }
         }.padding().frame(width:410)
     }
-}
-
-final class LectureRecording {
-    private let recorder:AVAudioRecorder
-    private let file:FileHandle
-    init(_ folder:URL) throws {
-        let dir = folder.appendingPathComponent("KongSlides-"+UUID().uuidString)
-        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
-        let events = dir.appendingPathComponent("timeline.jsonl")
-        try Data().write(to:events)
-        file = try FileHandle(forWritingTo:events)
-        recorder = try AVAudioRecorder(url:dir.appendingPathComponent("lecture.m4a"),settings:[
-            AVFormatIDKey:kAudioFormatMPEG4AAC, AVSampleRateKey:44100, AVNumberOfChannelsKey:1, AVEncoderBitRateKey:96000
-        ])
-        guard recorder.record() else { throw NSError(domain:"KongSlides",code:1,userInfo:[NSLocalizedDescriptionKey:"无法启动麦克风录音。"]) }
-    }
-    func add(_ event:String,_ index:Int,_ page:UUID,_ step:Int,_ stroke:[CGPoint]?) throws {
-        guard recorder.isRecording else { throw NSError(domain:"KongSlides",code:2,userInfo:[NSLocalizedDescriptionKey:"课堂录音已中断。"]) }
-        var row:[String:Any] = ["event":event,"seconds":recorder.currentTime,"page":index+1,"id":page.uuidString,"step":step]
-        if let stroke { row["points"] = stroke.map { [Double($0.x),Double($0.y)] } }
-        var data = try JSONSerialization.data(withJSONObject:row)
-        data.append(10)
-        try file.write(contentsOf:data)
-    }
-    func finish() { recorder.stop(); try? file.close() }
 }
