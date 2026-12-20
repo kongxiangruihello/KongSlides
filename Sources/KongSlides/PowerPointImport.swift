@@ -28,6 +28,62 @@ enum PowerPointReadError: LocalizedError {
     }
 }
 
+// XML trees and layout caches belong to individual readers. Only the immutable
+// ZIP index, allocation limits, image identities and progress cross workers.
+final class ImportStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    func cancel() { lock.withLock { stopped = true } }
+    var cancelled: Bool { lock.withLock { stopped } }
+}
+
+final class SlideBatch: @unchecked Sendable {
+    let zip: PowerPointZipIndex
+    let stop: ImportStop
+    private let lock = NSLock()
+    let images = NSLock()
+    private var allowance: ImportAllowance
+    private var fingerprints: [SHA256.Digest: UUID] = [:]
+    private var completed = 0
+    private var results: [Int:PowerPoint.ImportedDeck] = [:]
+    private var failure: Error?
+    init(_ zip: PowerPointZipIndex, _ allowance: ImportAllowance, _ stop: ImportStop) {
+        self.zip = zip; self.allowance = allowance; self.stop = stop
+    }
+    func consume(_ count:Int,video:Bool) throws {
+        try lock.withLock {
+            guard allowance.available(maximum:count,video:video) == count else {
+                throw PowerPointReadError.limit("课件资源累计大小")
+            }
+            allowance.consume(count,video:video)
+        }
+    }
+    func imageID(_ digest:SHA256.Digest) -> UUID {
+        lock.withLock {
+            if let id = fingerprints[digest] { return id }
+            let id = UUID()
+            fingerprints[digest] = id
+            return id
+        }
+    }
+    func advance(_ total:Int,_ progress:((Int,Int)->Void)?) {
+        lock.withLock { completed += 1; progress?(completed,total) }
+    }
+    func save(_ i:Int,_ deck:PowerPoint.ImportedDeck) { lock.withLock { results[i] = deck } }
+    func fail(_ error:Error) { lock.withLock { if failure == nil { failure = error } } }
+    func joined(_ workers:Int,_ total:Int) throws -> PowerPoint.ImportedDeck {
+        if let failure { throw failure }
+        guard var deck = results[0]?.deck else { throw PowerPointReadError.package }
+        for i in 1..<workers {
+            guard let chunk = results[i] else { throw PowerPointReadError.package }
+            deck.slides.append(contentsOf:chunk.deck.slides)
+            deck.images.merge(chunk.deck.images) { old,_ in old }
+        }
+        guard deck.slides.count == total else { throw PowerPointReadError.package }
+        return PowerPoint.ImportedDeck(deck:try deck.validated(),totalPages:total)
+    }
+}
+
 extension PowerPoint {
     static let maxImportedSlides = 5_000
     static let maxNonVideoReadBytes = 1_536 * 1024 * 1024
@@ -43,9 +99,11 @@ extension PowerPoint {
                      coverOnly: Bool = false,
                      preferredIndex: Int = 0,
                      firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
+                     parallelOpen: ImportStop? = nil,
+                     batch: SlideBatch? = nil, pages: Range<Int>? = nil,
                      prepareImage: (Data) -> Data?) throws -> ImportedDeck {
         try Task.checkCancellation()
-        let archive = try PresentationArchive(url: url, useIndexedArchive: useIndexedArchive)
+        let archive = try PresentationArchive(url: url, useIndexedArchive: useIndexedArchive, batch: batch)
         let presentationPath = try archive.presentationPath()
         let root = try archive.xml(presentationPath)
         guard let size = root.child("sldSz"),
@@ -57,7 +115,32 @@ extension PowerPoint {
         guard slideIDs.count <= maxImportedSlides else {
             throw PowerPointReadError.limit("幻灯片数量（共 \(slideIDs.count) 页，最多 \(maxImportedSlides) 页）")
         }
-        progress?(0, slideIDs.count)
+        if batch == nil { progress?(0, slideIDs.count) }
+        if let stop = parallelOpen, !coverOnly, slideIDs.count >= 300, let zip = archive.zip {
+            let total = slideIDs.count
+            let workers = min(4,max(2,ProcessInfo.processInfo.activeProcessorCount / 2))
+            let group = SlideBatch(zip,archive.allowance,stop)
+            let first = slideIDs.indices.contains(preferredIndex) ? preferredIndex : 0
+            DispatchQueue.concurrentPerform(iterations:workers) { i in
+                let range = (i*total/workers)..<((i+1)*total/workers)
+                do {
+                    let result = try read(url,fontAvailable:fontAvailable,progress:progress,
+                        preferredIndex:first,firstPage:range.contains(first) ? firstPage : nil,
+                        batch:group,pages:range,prepareImage:{ bytes in
+                            group.images.withLock { prepareImage(bytes) }
+                        })
+                    group.save(i,result)
+                } catch { group.fail(error) }
+            }
+            try Task.checkCancellation()
+            if stop.cancelled { throw CancellationError() }
+            do { return try group.joined(workers,total) }
+            catch {
+                // A malformed range can contain only placeholders. Retry in document order.
+                return try read(url,fontAvailable:fontAvailable,progress:progress,preferredIndex:first,
+                                firstPage:firstPage,prepareImage:prepareImage)
+            }
+        }
         let factor = min(1 / 12_700.0, 2000 / max(cx, cy))
         let canvas = SlideCanvas(width: cx * factor, height: cy * factor)
         guard canvas.isValid else { throw PowerPointReadError.invalidPart(presentationPath) }
@@ -87,7 +170,11 @@ extension PowerPoint {
         var readableSlides = 0
         func readSlide(_ index: Int, _ slideID: XMLElement) throws {
             try Task.checkCancellation()
-            defer { progress?(draft.slides.count, slideIDs.count) }
+            if batch?.stop.cancelled == true { throw CancellationError() }
+            defer {
+                if let batch { batch.advance(slideIDs.count,progress) }
+                else { progress?(draft.slides.count, slideIDs.count) }
+            }
             var diagnostics: [ImportDiagnostic] = []
             func note(_ kind: ImportDiagnostic.Kind, _ detail: String, object: UUID? = nil,
                       impact: ImportDiagnostic.Impact? = nil) {
@@ -161,7 +248,7 @@ extension PowerPoint {
                         }
                         if let bytes, let image = prepareImage(bytes) {
                             let hash = SHA256.hash(data: image)
-                            let id = fingerprints[hash] ?? UUID()
+                            let id = fingerprints[hash] ?? batch?.imageID(hash) ?? UUID()
                             fingerprints[hash] = id
                             imageIDs[resource.path] = id
                             draft.images[id] = image
@@ -394,7 +481,7 @@ extension PowerPoint {
                             continue
                         }
                         let hash = SHA256.hash(data: png)
-                        let id = fingerprints[hash] ?? UUID()
+                        let id = fingerprints[hash] ?? batch?.imageID(hash) ?? UUID()
                         imageIDs[imagePath] = id
                         if fingerprints[hash] == nil {
                             fingerprints[hash] = id
@@ -592,16 +679,18 @@ extension PowerPoint {
             if draft.slides.count == 1 && slideIDs.count >= 100 { firstPage?(slide, draft.images, canvas) }
         }
         let count = coverOnly ? 1 : slideIDs.count
-        draft.slides.reserveCapacity(count)
-        let priority = count >= 100 && (0..<count).contains(preferredIndex) ? preferredIndex : 0
-        if priority != 0 {
-            try autoreleasepool { try readSlide(priority, slideIDs[priority]) }
+        let range = pages ?? (0..<count)
+        guard range.upperBound <= count else { throw PowerPointReadError.package }
+        draft.slides.reserveCapacity(range.count)
+        let priority = count >= 100 && range.contains(preferredIndex) ? preferredIndex : range.lowerBound
+        try autoreleasepool { try readSlide(priority,slideIDs[priority]) }
+        for index in range where index != priority {
+            try autoreleasepool { try readSlide(index,slideIDs[index]) }
         }
-        for index in 0..<count where priority == 0 || index != priority {
-            // Release temporary Foundation XML nodes and layout objects between pages.
-            try autoreleasepool { try readSlide(index, slideIDs[index]) }
+        if priority != range.lowerBound {
+            let first = draft.slides.removeFirst()
+            draft.slides.insert(first,at:priority-range.lowerBound)
         }
-        if priority != 0 { let first = draft.slides.removeFirst(); draft.slides.insert(first, at: priority) }
         guard readableSlides > 0 else { throw PowerPointReadError.invalidPart("未找到可读取的幻灯片") }
         return ImportedDeck(deck: try draft.validated(), totalPages: slideIDs.count)
     }
@@ -632,7 +721,8 @@ private final class PresentationArchive {
     private var layouts: [String: PowerPointLayout] = [:]
     private var inheritedParts: [String: XMLElement] = [:]
     private var inheritedRelationships: [String: PartRelationships] = [:]
-    private var allowance = ImportAllowance()
+    private(set) var allowance = ImportAllowance()
+    private let batch: SlideBatch?
     private var movies: [String: Data] = [:]
 
     func movie(_ path: String) throws -> Data? {
@@ -642,9 +732,10 @@ private final class PresentationArchive {
         return data
     }
 
-    private let zip: PowerPointZipIndex?
+    let zip: PowerPointZipIndex?
 
-    init(url: URL, useIndexedArchive: Bool) throws {
+    init(url: URL, useIndexedArchive: Bool, batch:SlideBatch? = nil) throws {
+        self.batch = batch
         self.url = url
         if url.pathExtension.lowercased() == "ppt" { throw PowerPointReadError.legacy }
         guard let handle = try? FileHandle(forReadingFrom: url) else { throw PowerPointReadError.unavailable }
@@ -654,7 +745,7 @@ private final class PresentationArchive {
             throw PowerPointReadError.protected
         }
         guard prefix.starts(with: [0x50, 0x4B, 0x03, 0x04]) else { throw PowerPointReadError.package }
-        zip = useIndexedArchive ? PowerPointZipIndex(url: url) : nil
+        zip = batch?.zip ?? (useIndexedArchive ? PowerPointZipIndex(url: url) : nil)
     }
 
     func presentationPath() throws -> String {
@@ -775,7 +866,8 @@ private final class PresentationArchive {
             let scope = budget < maximum ? (video ? "视频累计 4 GB" : "非视频累计 1.5 GB") : "单项 \(maximum / 1_048_576) MB"
             return .limit("\(path)（\(scope)，本次可读 \(budget) 字节）")
         }
-        func consume(_ bytes: Int) {
+        func consume(_ bytes: Int) throws {
+            try batch?.consume(bytes,video:video)
             allowance.consume(bytes, video: video)
         }
         try Task.checkCancellation()
@@ -790,7 +882,7 @@ private final class PresentationArchive {
             let data: Data?
             do { data = try zip.part(path, maximum: budget, optional: optional) }
             catch PowerPointReadError.limit(_) { throw limitError() }
-            consume(data?.count ?? 0)
+            try consume(data?.count ?? 0)
             return data
         }
         let process = Process()
@@ -821,7 +913,7 @@ private final class PresentationArchive {
         }
         if [81, 82].contains(process.terminationStatus) { throw PowerPointReadError.protected }
         guard process.terminationStatus == 0 else { throw PowerPointReadError.invalidPart(path) }
-        consume(data.count)
+        try consume(data.count)
         return data
     }
 }

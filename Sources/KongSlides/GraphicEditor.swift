@@ -50,6 +50,8 @@ extension Deck {
 struct GraphicEditor: View {
     @Environment(\.dismiss) private var dismiss
     let request: GraphicRequest
+    let live: ((StudioAsset) -> Void)?
+    let cancel: (() -> Void)?
     let apply: (CourseGraphic) throws -> Void
     @State private var draft: CourseGraphic
     @State private var preview: NSImage?
@@ -58,7 +60,9 @@ struct GraphicEditor: View {
     @State private var drafts: [CourseGraphic.Kind:CourseGraphic] = [:]
     @FocusState private var editing: Bool
 
-    init(request:GraphicRequest, apply:@escaping (CourseGraphic) throws -> Void) {
+    init(request:GraphicRequest, live:((StudioAsset)->Void)? = nil, cancel:(()->Void)? = nil, apply:@escaping (CourseGraphic) throws -> Void) {
+        self.live = live
+        self.cancel = cancel
         self.request = request
         self.apply = apply
         _draft = State(initialValue:request.original ?? CourseGraphic())
@@ -67,7 +71,9 @@ struct GraphicEditor: View {
     private func render() {
         errorMessage = ""
         do {
-            preview = NSImage(data:try draft.asset().png)
+            let asset = try draft.asset()
+            preview = NSImage(data:asset.png)
+            if preview != nil { live?(asset) }
             problem = preview == nil ? "无法生成预览" : ""
         } catch {
             preview = nil
@@ -90,6 +96,42 @@ struct GraphicEditor: View {
     }
 
     var body: some View {
+        Group {
+            if live != nil { inlinePanel } else { insertionPanel }
+        }
+        .onAppear { render(); editing = true }
+        .onChange(of:draft) { _,_ in render() }
+    }
+
+    private var inlinePanel: some View {
+        VStack(alignment:.leading,spacing:13) {
+            Text("编辑图表与图示").font(.headline)
+            Picker("类型",selection:kind) {
+                ForEach(CourseGraphic.Kind.allCases,id:\.self) { value in Text(value.rawValue).tag(value) }
+            }
+            TextField("标题",text:$draft.title).textFieldStyle(.roundedBorder)
+            Text(draft.kind.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            TextEditor(text:$draft.source).font(.system(size:15,design:.monospaced))
+                .focused($editing).padding(6).background(Color(nsColor:.textBackgroundColor))
+                .overlay(RoundedRectangle(cornerRadius:6).stroke(Color.secondary.opacity(0.3)))
+                .accessibilityLabel("图表数据")
+            if !problem.isEmpty || !errorMessage.isEmpty {
+                Text(problem.isEmpty ? errorMessage : problem).foregroundStyle(.red).fixedSize(horizontal:false,vertical:true)
+            } else {
+                Text("页面实时预览，点“应用”保存本次修改。").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("还原") { draft = request.original ?? CourseGraphic(); drafts = [:] }
+                Spacer()
+                Button("取消") { cancel?() }.keyboardShortcut(.cancelAction)
+                Button("应用") {
+                    do { try apply(draft) } catch { errorMessage = error.localizedDescription }
+                }.buttonStyle(.borderedProminent).disabled(preview == nil)
+            }
+        }.padding(16).frame(width:320)
+    }
+
+    private var insertionPanel: some View {
         VStack(alignment:.leading,spacing:16) {
             Text(request.target == nil ? "插入图表与图示" : "编辑图表与图示").font(.title2.bold())
             Picker("类型",selection:kind) {
@@ -134,7 +176,23 @@ struct GraphicEditor: View {
                 }.buttonStyle(.borderedProminent).disabled(preview == nil)
             }
         }.padding(22).frame(width:850)
-        .onAppear { render(); editing = true }
-        .onChange(of:draft) { _,_ in render() }
+    }
+}
+
+struct GraphicCanvasDraft {
+    var slide: Slide
+    var images: [UUID:Data]
+    init?(page:Slide, images:[UUID:Data], request:GraphicRequest, asset:StudioAsset) {
+        guard request.page == page.id,
+              let index = page.objects.firstIndex(where: { $0.id == request.target && $0.canEditGraphic }) else { return nil }
+        self.slide = page
+        self.images = [:]
+        for object in page.objects {
+            if let key = object.imageID { self.images[key] = images[key] }
+        }
+        let key = UUID()
+        slide.objects[index].imageID = key
+        slide.objects[index].vectorPDF = asset.pdf
+        self.images[key] = asset.png
     }
 }

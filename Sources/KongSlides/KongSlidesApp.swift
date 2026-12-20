@@ -102,6 +102,8 @@ struct EditorView: View {
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
     @State private var effectsSheet = false
+    @State private var inlineGraphic: GraphicRequest?
+    @State private var liveGraphic: GraphicCanvasDraft?
     @State private var graphicRequest: GraphicRequest?
     @State private var mediaSheet = false
     @State private var academicSheet = false
@@ -183,7 +185,7 @@ struct EditorView: View {
 
     private var editorSurface: some View {
         VStack(spacing: 0) {
-            controls
+            controls.disabled(inlineGraphic != nil)
             Divider()
             EditorFormattingToolbar(
                 object: formattingObject,
@@ -195,7 +197,7 @@ struct EditorView: View {
                 editingText: editingID != nil,
                 paintReady: styleBrush != nil,
                 paint: useStyleBrush
-            )
+            ).disabled(inlineGraphic != nil)
             if importing || session.opening {
                 let progress = session.opening ? session.progress : importProgress
                 HStack {
@@ -225,7 +227,9 @@ struct EditorView: View {
                 }
                 Divider()
             }
-            editorPanels
+            if let request = inlineGraphic {
+                graphicWorkspace(request)
+            } else { editorPanels }
             Divider()
             editorStatusBar
         }
@@ -514,6 +518,26 @@ struct EditorView: View {
             Button("好", role: .cancel) { linkedError = nil; session.error = nil }
         } message: { Text(linkedError ?? session.error ?? "") }
 
+    }
+
+    private func closeGraphic() {
+        inlineGraphic = nil
+        liveGraphic = nil
+    }
+
+    private func graphicWorkspace(_ request:GraphicRequest) -> some View {
+        HStack(spacing:0) {
+            workspace.allowsHitTesting(false)
+            Divider()
+            GraphicEditor(request:request,live:{ asset in
+                liveGraphic = GraphicCanvasDraft(page:slide,images:deck.images,request:request,asset:asset)
+            },cancel:closeGraphic) { graphic in
+                let (updated,chosen) = try document.deck.applyingGraphic(graphic,to:request)
+                document.deck = updated
+                objectID = chosen
+                closeGraphic()
+            }.id(request.id)
+        }.onChange(of:slide.id) { _,_ in closeGraphic() }
     }
 
     private var editorPanels: some View {
@@ -1083,8 +1107,8 @@ struct EditorView: View {
             Color(nsColor: .underPageBackgroundColor)
                 .onTapGesture { clearObjectSelection() }
                 ZStack(alignment: .topLeading) {
-                    SlideSurface(slide: slide, images: deck.images, omittedObject: editingID, hiddenObjects: hiddenObjects, canvas: deck.pageCanvas,
-                                 imageCache: imageCache, didDraw: awaitingFirstDraw ? firstCanvasDraw : nil)
+                    SlideSurface(slide: liveGraphic?.slide ?? slide, images: liveGraphic?.images ?? deck.images, omittedObject: editingID, hiddenObjects: hiddenObjects, canvas: deck.pageCanvas,
+                                 imageCache: liveGraphic == nil ? imageCache : nil, didDraw: awaitingFirstDraw ? firstCanvasDraw : nil)
                         .accessibilityIdentifier("editor-canvas-" + slide.id.uuidString)
                         .onTapGesture { clearObjectSelection() }
                         .gesture(objectMarqueeGesture(scale: scale))
@@ -1312,7 +1336,7 @@ struct EditorView: View {
                               if object.kind == .table { editTable = object }
                               if object.canEditGraphic {
                                   previewPlayback.stop()
-                                  graphicRequest = GraphicRequest(page:slide.id, target:object.id, original:object.graphicData)
+                                  inlineGraphic = GraphicRequest(page:slide.id, target:object.id, original:object.graphicData)
                               }
                           },
                           guide: { offset in
@@ -1853,7 +1877,7 @@ struct EditorView: View {
     }
 
     private func handleShortcut(_ event: NSEvent) -> Bool {
-        guard session.screen == .editor else { return false }
+        guard session.screen == .editor, inlineGraphic == nil, !session.opening else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
             if finding { closeFind(); return true }
@@ -3122,6 +3146,8 @@ private enum TeachingSheet: String, Identifiable {
 
 @Observable
 final class ImportProgress {
+    let stop = ImportStop()
+    var previewAt: Double?
     var completed = 0
     var total: Int?
     var preview: Data?
@@ -3157,9 +3183,9 @@ final class ImportProgress {
 
 extension PowerPoint {
     static func readForEditor(_ url: URL, coverOnly: Bool = false, preferredIndex: Int = 0, firstPage: ((Slide, [UUID: Data], SlideCanvas) -> Void)? = nil,
-                              imageTime: ((Double) -> Void)? = nil,
+                              parallelOpen: ImportStop? = nil, imageTime: ((Double) -> Void)? = nil,
                               progress: ((Int, Int) -> Void)? = nil) throws -> ImportedDeck {
-        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, preferredIndex: preferredIndex, firstPage: firstPage) { data in
+        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, preferredIndex: preferredIndex, firstPage: firstPage, parallelOpen: parallelOpen) { data in
             let start = OpenTiming.now
             defer { imageTime?(OpenTiming.now - start) }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

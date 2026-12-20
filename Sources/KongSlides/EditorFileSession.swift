@@ -282,6 +282,7 @@ final class EditorFileSession {
         error = nil
         let progress = ImportProgress()
         self.progress = progress
+        let stop = progress.stop
         let preferred = max(1, homeLibrary.previews[HomeLibrary.path(url)]?.page ?? 1) - 1
         let work = Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource()
@@ -300,14 +301,14 @@ final class EditorFileSession {
             try Task.checkCancellation()
             var imagePreparation = 0.0
             let imported = try PowerPoint.readForEditor(url, preferredIndex: preferred, firstPage: { slide, images, canvas in
-                let preview = ClassroomExport.image(slide, images: images, canvas: canvas, longEdge: 640)
+                let preview = ClassroomExport.image(slide, images: images, canvas: canvas, longEdge: 1440)
                 Task { @MainActor in
                     progress.preview = preview
                     progress.draftID = slide.id
                     progress.draftPage = slide.importReport?.sourcePage ?? 1
                     progress.draftNotes = slide.speakerNotes
                 }
-            }, imageTime: { imagePreparation += $0 }) { completed, total in
+            }, parallelOpen: stop, imageTime: { imagePreparation += $0 }) { completed, total in
                 guard completed == total || completed % max(1, total / 150) == 0 else { return }
                 Task { @MainActor in
                     progress.completed = max(progress.completed, completed)
@@ -343,7 +344,7 @@ final class EditorFileSession {
                                         requestedAt: requestedAt,
                                         readAndConvert: max(0, loadedAt - requestedAt - opened.imagePreparation),
                                         imagePreparation: opened.imagePreparation, uiInstalledAt: OpenTiming.now,
-                                        cacheHit: opened.cacheHit)
+                                        cacheHit: opened.cacheHit, previewReady: progress.previewAt.map { $0-requestedAt })
                 NSDocumentController.shared.noteNewRecentDocumentURL(url)
                 refreshRecent()
                 updateLibrary { $0.noteOpened(url) }
@@ -369,6 +370,7 @@ final class EditorFileSession {
 
     func cancelOpening() {
         let wasOpening = opening
+        progress.stop.cancel()
         reader?.cancel()
         reader = nil
         operation = nil

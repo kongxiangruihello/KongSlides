@@ -8,6 +8,7 @@ struct OpenTiming {
     let imagePreparation: Double
     let uiInstalledAt: Double
     var cacheHit = false
+    var previewReady: Double?
     var firstDraw: Double?
     var displayImagePreparation: Double?
     var readyAfterDraw: Double?
@@ -21,12 +22,13 @@ struct OpenTiming {
         return """
         \(fileName) · \(pageCount) 页
         读取方式　\(cacheHit ? "使用上次导入缓存" : "读取原文件")
-        文件读取与结构转换　\(ms(readAndConvert))
-        导入图片解码与转换　\(ms(imagePreparation))
+        大图预览就绪　\(previewReady == nil ? "未使用" : ms(previewReady))
+        文件读取与结构转换（含图片）　\(ms(readAndConvert + imagePreparation))
+        图片处理累计（与转换重叠）　\(ms(imagePreparation))
         安装文稿与恢复页码　\(ms(max(0, uiInstalledAt - requestedAt - readAndConvert - imagePreparation)))
         首屏图片解码与缓存读取　\(ms(displayImagePreparation))
         首屏绘制提交　\(ms(firstDraw))
-        打开至首屏提交后的界面就绪　\(ms(readyAfterDraw))
+        打开至全文可编辑　\(ms(readyAfterDraw))
         """
     }
 }

@@ -22,6 +22,26 @@ final class LargePresentationTests: XCTestCase {
             return false
         }, prepareImage: { $0 }).deck
         print("2300-page PPTX import seconds", ProcessInfo.processInfo.systemUptime - start)
+        let serialStart = OpenTiming.now
+        let baseline = try PowerPoint.readForEditor(url,preferredIndex:2111).deck
+        print("2300-page editor serial seconds",OpenTiming.now-serialStart)
+        XCTAssertEqual(baseline.slides.count,2300)
+        let parallelStart = OpenTiming.now
+        var first: Slide?
+        var previewSeconds = 0.0
+        var events = [Int]()
+        let grouped = try PowerPoint.readForEditor(url,preferredIndex:2111,firstPage:{ slide,_,_ in
+            first = slide
+            previewSeconds = OpenTiming.now - parallelStart
+        },parallelOpen:ImportStop(),progress:{ n,_ in events.append(n) }).deck
+        print("2300-page parallel seconds",OpenTiming.now-parallelStart,"priority",previewSeconds)
+        XCTAssertEqual(first?.id,grouped.slides[2111].id)
+        XCTAssertEqual(events,Array(0...2300))
+        XCTAssertEqual(grouped.slides.map(\.title),deck.slides.map(\.title))
+        XCTAssertEqual(grouped.slides.map { $0.importReport?.sourcePage },deck.slides.map { $0.importReport?.sourcePage })
+        let stop = ImportStop()
+        stop.cancel()
+        XCTAssertThrowsError(try PowerPoint.readForEditor(url,parallelOpen:stop))
         XCTAssertFalse(checks.isEmpty)
         XCTAssertTrue(checks.values.allSatisfy { $0 == 1 })
         XCTAssertEqual(deck.slides.map { $0.importReport?.sourcePage }, (1...2300).map { Optional($0) })

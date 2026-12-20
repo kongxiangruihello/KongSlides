@@ -263,6 +263,21 @@ private struct EditorWindowContent: View {
             case .home: KongSlidesHome(session: session)
             case .editor: EmptyView()
             }
+            if session.opening, let data = session.progress.preview, let total = session.progress.total {
+                VStack(spacing:16) {
+                    HStack {
+                        Text("第 \(session.progress.draftPage) 页 · 预览").font(.headline)
+                        Spacer()
+                        Text("正在载入全文  \(session.progress.completed) / \(total)").monospacedDigit()
+                        Button("编辑本页讲稿") { session.progress.editDraft() }
+                        Button("取消打开") { session.cancelOpening() }
+                    }
+                    ProgressView(value:Double(session.progress.completed),total:Double(total))
+                    HomeCover(data:data).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .onAppear { session.progress.previewAt = OpenTiming.now }
+                }
+                .padding(24).background(Color(nsColor:.windowBackgroundColor))
+            }
         }
         .frame(minWidth: 1040, minHeight: 660)
         .tint(Color(nsColor: Palette.color(Palette.indigo)))
