@@ -173,6 +173,7 @@ struct SourcePresentation {
     }
 
     func write(_ deck: Deck, to destination: URL) throws -> Int {
+        try Task.checkCancellation()
         try validateDestination(destination)
         let previousDestination = NativeDocumentStamp(at: destination)
         _ = try deck.validated()
