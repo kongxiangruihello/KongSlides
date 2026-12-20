@@ -164,8 +164,9 @@ extension MediaStudioTests {
             for h in hits {
                 XCTAssertTrue(h.contains(CGPoint(x:h.box.midX,y:h.box.midY)),kind.rawValue)
             }
-            let renamed = try g.changing(0,.rename("导论"))
-            XCTAssertEqual(try renamed.rows().first?.label,"导论")
+            if kind == .tree { XCTAssertThrowsError(try g.changing(0,.rename("导论"))) }
+            let renamed = try g.changing(0,.rename("课程总论"))
+            XCTAssertEqual(try renamed.rows().first?.label,"课程总论")
             XCTAssertEqual(try renamed.rows().map(\.parent),rows.map(\.parent))
             XCTAssertEqual(try g.changing(-1,.rename("课程")).title,"课程")
             if [.line,.bar,.pie,.timeline].contains(kind) {
