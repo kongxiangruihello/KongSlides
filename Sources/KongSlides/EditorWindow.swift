@@ -106,6 +106,11 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
 
     @objc private func save(_ sender: Any?) { requestSave(asCopy: false) }
     @objc private func saveAs(_ sender: Any?) { requestSave(asCopy: true) }
+    @objc private func saveOriginalPowerPoint(_ sender: Any?) {
+        guard let window else { return }
+        Task { await session.saveBackToPowerPoint(in: window) }
+    }
+
     @objc private func savePowerPointCopy(_ sender: Any?) { requestSave(asCopy: true, format: .powerPoint) }
 
     private func requestSave(asCopy: Bool, format: DeckSaveFormat? = nil) {
@@ -202,6 +207,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         item(file, "关闭窗口", #selector(NSWindow.performClose(_:)), "w")
         item(file, "保存", #selector(save(_:)), "s", target: self)
         item(file, "另存为…", #selector(saveAs(_:)), "s", target: self, modifiers: [.command, .shift])
+        item(file, "保存回原 PPTX…", #selector(saveOriginalPowerPoint(_:)), target: self)
         item(file, "另存为 PPTX…", #selector(savePowerPointCopy(_:)), target: self)
 
         let edit = addMenu("编辑")
