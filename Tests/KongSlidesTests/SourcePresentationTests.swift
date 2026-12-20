@@ -35,6 +35,16 @@ final class SourcePresentationTests: XCTestCase {
         XCTAssertEqual(styled.slides[0].objects.first?.bold, changed.slides[0].objects.first?.bold)
         XCTAssertTrue(styled.slides[0].isBackup)
         changed.slides.reverse()
+        XCTAssertEqual(try package.write(changed, to: copy), 2)
+        let reordered = try PowerPoint.read(copy, prepareImage: { $0 }).deck
+        XCTAssertEqual(reordered.slides.map(\.title), ["荀子", "孔子与孟子"])
+        XCTAssertTrue(reordered.slides[1].isBackup)
+        let reorderedZip = try XCTUnwrap(PowerPointZipIndex(url: copy))
+        for part in ["ppt/slides/slide2.xml", "ppt/_rels/presentation.xml.rels"] {
+            XCTAssertEqual(try input.part(part, maximum: 1 << 20, optional: false),
+                           try reorderedZip.part(part, maximum: 1 << 20, optional: false))
+        }
+        changed.slides.removeLast()
         XCTAssertThrowsError(try package.write(changed, to: copy))
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
