@@ -174,6 +174,7 @@ struct SourcePresentation {
 
     func write(_ deck: Deck, to destination: URL) throws -> Int {
         try validateDestination(destination)
+        let previousDestination = NativeDocumentStamp(at: destination)
         _ = try deck.validated()
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -224,7 +225,17 @@ struct SourcePresentation {
                 guard try checked.part(key, maximum: 4 << 20, optional: false) == data else { throw Rebuild(reason: "写回核对失败。") }
             }
         }
-        try Data(contentsOf: candidate, options: .mappedIfSafe).write(to: destination, options: .atomic)
+        // A long media copy can outlive a concurrent edit or a cancelled export.
+        let output = try Data(contentsOf: candidate, options: .mappedIfSafe)
+        try Task.checkCancellation()
+        try validateDestination(destination)
+        guard NativeDocumentStamp(at: url) == stamp,
+              NativeDocumentStamp(at: destination) == previousDestination else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "原件或目标文件在导出期间发生变化，已停止写入。请核对文件后重新导出。"
+            ])
+        }
+        try output.write(to: destination, options: .atomic)
         return count
     }
 }
