@@ -29,7 +29,7 @@ final class AcademicStudioTests: XCTestCase {
             XCTAssertFalse(SlideText.isClipped(o))
             let xml = PowerPoint.textBox(o,id:2)
             XCTAssertTrue(xml.contains(vertical ? "eaVert" : "numCol=\"2\""))
-            XCTAssertNotNil(ClassroomExport.image(Slide(objects:[o]),images:[:],longEdge:400))
+            XCTAssertNotNil(ClassroomExport.image(Slide(objects:[o]),images:[:],canvas:.widescreen,longEdge:400))
         }
         o.typeOptions?.columns = 0
         XCTAssertThrowsError(try Deck(slides:[Slide(objects:[o])]).validated())
