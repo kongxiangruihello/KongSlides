@@ -180,7 +180,7 @@ enum PowerPoint {
             <p:sld \(namespace)\(visibility)><p:cSld>
             <p:bg><p:bgPr>\(slide.gradient?.xml ?? fill(slide.background))<a:effectLst/></p:bgPr></p:bg>
             \(shapeTree(shapes))
-            </p:cSld>\(overrides)</p:sld>
+            </p:cSld>\(overrides)\(lectureXML(slide))</p:sld>
             """
             all.append(Part("ppt/slides/slide\(number).xml", slideXML, type: "slide"))
             all.append(Part("ppt/slides/_rels/slide\(number).xml.rels", relations(links)))
@@ -465,6 +465,42 @@ enum PowerPoint {
     }
 
     private static func emu(_ points: Double) -> Int { Int((points * 12_700).rounded()) }
+
+    private static func lectureXML(_ slide:Slide) -> String {
+        var result = ""
+        switch slide.cut ?? .instant {
+        case .instant: break
+        case .dissolve: result = "<p:transition><p:fade/></p:transition>"
+        case .push: result = "<p:transition><p:push dir=\"l\"/></p:transition>"
+        case .wipe: result = "<p:transition><p:wipe dir=\"r\"/></p:transition>"
+        }
+        var children = ""
+        var id = 3
+        let ids = Dictionary(uniqueKeysWithValues:slide.objects.enumerated().map { ($0.element.id,$0.offset+2) })
+        for cue in LecturePlan(slide).cues {
+            let effect = cue.effect
+            guard effect.trigger == .click, effect.kind == .appear || effect.kind == .vanish,
+                  let target = ids[cue.id] else { continue }
+            let preset = effect.kind.exit ? "exit" : "entr"
+            let value = effect.kind.exit ? "hidden" : "visible"
+            children += """
+            <p:par><p:cTn id="\(id)" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst>
+            <p:par><p:cTn id="\(id+1)" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>
+            <p:par><p:cTn id="\(id+2)" presetID="1" presetClass="\(preset)" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="\(Int(effect.delay*1000))"/></p:stCondLst><p:childTnLst>
+            <p:set><p:cBhvr><p:cTn id="\(id+3)" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="\(target)"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="\(value)"/></p:to></p:set>
+            </p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>
+            """
+            id += 4
+        }
+        guard !children.isEmpty else { return result }
+        return result + """
+        <p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>
+        <p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>\(children)</p:childTnLst></p:cTn>
+        <p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>
+        <p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst>
+        </p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>
+        """
+    }
 
     private static let overrides = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"
     private static let mapping = """

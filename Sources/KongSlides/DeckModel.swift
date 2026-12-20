@@ -256,6 +256,7 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var playbackOptions: ClipOptions?
     var graphicData: CourseGraphic?
     var vectorPDF: Data?
+    var buildEffect: LectureEffect?
 
     var isLocked: Bool { locked == true }
 
@@ -344,6 +345,7 @@ struct Slide: Codable, Identifiable, Equatable {
     var courseFooterHidden: Bool?
     var gradient: SlideGradient?
     var masterKey: UUID?
+    var cut: LectureCut?
     var sourcePart: String?
     var notesPart: String?
 
@@ -434,7 +436,7 @@ struct Deck: Codable, Equatable {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                 }
-                guard object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
+                guard object.buildEffect?.valid != false, object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,
                       object.characterStyle?.isValid != false, object.pictureCrop?.isValid != false,

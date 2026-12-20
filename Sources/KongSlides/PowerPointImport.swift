@@ -564,7 +564,28 @@ extension PowerPoint {
             }
             slide.resolveConnectorAttachments()
             if xml.child("timing") != nil || xml.child("transition") != nil {
-                note(.timing, "保留静态页面内容。")
+                if let cut = xml.child("transition") {
+                    if cut.child("fade") != nil { slide.cut = .dissolve }
+                    else if cut.child("push") != nil { slide.cut = .push }
+                    else if cut.child("wipe") != nil { slide.cut = .wipe }
+                }
+                if let timing = xml.child("timing"),
+                   let nodes = try? timing.nodes(forXPath: ".//*[local-name()='cTn' and @nodeType='clickEffect' and @presetID='1']") {
+                    for (order,node) in nodes.enumerated() {
+                        guard let effect = node as? XMLElement,
+                              let change = effect.child("childTnLst")?.child("set"),
+                              let behavior = change.child("cBhvr"),
+                              behavior.child("attrNameLst")?.child("attrName")?.stringValue == "style.visibility",
+                              let target = behavior.child("tgtEl")?.child("spTgt"), target.elementChildren.isEmpty,
+                              let id = target.unqualifiedAttribute("spid")?.stringValue,
+                              let i = slide.objects.firstIndex(where:{$0.sourceShapeID == id && $0.buildEffect == nil}),
+                              let value = change.child("to")?.child("strVal")?.unqualifiedAttribute("val")?.stringValue,
+                              value == "visible" || value == "hidden" else { continue }
+                        let delay = effect.child("stCondLst")?.child("cond")?.number("delay") ?? 0
+                        slide.objects[i].buildEffect = LectureEffect(kind:value == "visible" ? .appear : .vanish,order:order,delay:min(30,max(0,delay/1000)))
+                    }
+                }
+                note(.timing, "支持基础转场与单击出现、消失。其他动画可能静态显示。")
             }
             slide.importReport = SlideImportReport(sourceName: source, sourcePage: index + 1, diagnostics: diagnostics)
             draft.slides.append(slide)

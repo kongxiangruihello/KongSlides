@@ -28,6 +28,39 @@ struct ChapterRehearsal: Identifiable {
 
 final class PresentationController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var deck = Deck()
+    @Published var buildStep = 0
+    @Published var buildSince = Date()
+    @Published var pointerMode = 0
+    @Published var focus = CGPoint(x:0.5,y:0.5)
+    @Published private(set) var recording: LectureRecording?
+    private var correction: ((UUID,UUID,String,String)->Bool)?
+    var builds:Int { deck.slides.indices.contains(index) ? LecturePlan(deck.slides[index]).count : 0 }
+    func correct(_ page:UUID,_ id:UUID,_ value:String) -> Bool {
+        guard active, dualScreen, deck.slides[index].id == page,
+              let i = deck.slides[index].objects.firstIndex(where:{$0.id == id && $0.kind == .text}),
+              correction?(page,id,deck.slides[index].objects[i].text,value) == true else { return false }
+        deck.slides[index].objects[i].replaceText(with:value)
+        buildStep = min(buildStep,builds)
+        return true
+    }
+    func record(in folder:URL) throws {
+        guard active else { return }
+        recording = try LectureRecording(folder)
+        mark("start")
+    }
+    func mark(_ event:String) {
+        guard let recording, active else { return }
+        do { try recording.add(event,index,deck.slides[index].id,buildStep,event == "stroke" ? ink.last : nil) }
+        catch {
+            endRecording()
+            NSApp.presentError(error)
+        }
+    }
+    func endRecording() {
+        let old = recording
+        recording = nil
+        old?.finish()
+    }
     @Published private(set) var index = 0
     @Published private(set) var regularReturnIndex: Int?
     @Published private(set) var started = Date()
@@ -92,6 +125,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
 
     @discardableResult
     func start(deck: Deck, at index: Int, show: ClassroomShow? = nil,
+               onCorrection: ((UUID,UUID,String,String)->Bool)? = nil,
                onReview: ((ClassroomReview) -> Void)? = nil,
                onRehearsalFinished: (([ChapterRehearsal]) -> Void)? = nil) -> Bool {
         let route = show.map { $0.positions(in: deck) }
@@ -100,6 +134,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         stop()
         self.deck = deck
         self.index = first
+        correction = onCorrection
+        buildStep = 0; buildSince = Date()
         rehearsalCompletion = onRehearsalFinished
         reviewCompletion = onReview
         customPositions = route
@@ -144,7 +180,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             case 13: self.toggleWhite()
             case 33: if self.dualScreen, window === self.console { self.stepNote(-1) }
             case 30: if self.dualScreen, window === self.console { self.stepNote(1) }
-            case 35: self.drawingEnabled.toggle()
+            case 35: self.pointerMode = 0; self.drawingEnabled.toggle()
             case 8: if !self.dualScreen { self.showSingleScreenControls.toggle() }
             default: return event
             }
@@ -177,7 +213,14 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func step(_ delta: Int) {
-        if let next = sequentialIndex(delta) { go(to: next) }
+        if delta == 1 && buildStep < builds || delta == -1 && buildStep > 0 {
+            buildStep += delta
+            buildSince = delta < 0 ? .distantPast : Date()
+            mark("step")
+        } else if let next = sequentialIndex(delta) {
+            go(to: next)
+            if delta < 0 && builds > 0 { buildStep = builds; buildSince = .distantPast; mark("step") }
+        }
     }
 
     func go(to position: Int) {
@@ -197,7 +240,12 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         let changed = index != position
         index = position
         warmPages()
-        if changed { playAutomaticClip() }
+        if changed {
+            buildStep = 0; buildSince = Date()
+            focus = CGPoint(x:0.5,y:0.5)
+            mark("page")
+            playAutomaticClip()
+        }
     }
 
     private func playAutomaticClip() {
@@ -238,6 +286,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func stop() {
+        mark("stop"); endRecording()
+        correction = nil; pointerMode = 0
         stopMovie()
         recordRehearsalElapsed()
         let completion = rehearsalCompletion
@@ -405,20 +455,26 @@ private struct ProjectionView: View {
         ZStack {
             session.whiteScreen ? Color.white : Color.black
             if !session.projectionBlanked {
-                SlideSurface(slide: session.deck.slides[session.index], images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
+                LectureFrame(page:session.deck.slides[session.index],images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince)
+                    .contentShape(Rectangle()).onTapGesture { session.step(1) }
                     .overlay { MovieOverlay(session: session) }
                     .overlay { PresentationInk(session: session, interactive: !session.dualScreen) }
+                    .scaleEffect(session.pointerMode == 3 ? 2 : 1,anchor:UnitPoint(x:session.focus.x,y:session.focus.y)).clipped()
+                    .overlay { LecturePointer(session:session, interactive:!session.dualScreen) }
+                    .id(session.index)
+                    .transition((session.deck.slides[session.index].cut ?? .instant).transition)
             }
         }
+        .animation(.easeInOut(duration:0.4),value:session.index)
         .ignoresSafeArea()
         .overlay(alignment: session.movies.contains(where: {
             $0.frame.maxY > session.deck.pageCanvas.height * 0.8
         }) ? .top : .bottom) {
             if !session.dualScreen && session.showSingleScreenControls && !session.projectionBlanked {
                 HStack(spacing: 14) {
-                    Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil)
+                    Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil && session.buildStep == 0)
                     Text("\(session.index + 1) / \(session.deck.slides.count)").monospacedDigit()
-                    Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil)
+                    Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil && session.buildStep >= session.builds)
                     BackupPageMenu(session: session)
                     ProjectionTools(session: session)
                     Button("隐藏控件") { session.showSingleScreenControls = false }.help("按 C 再显示控件")
@@ -434,6 +490,11 @@ private struct ProjectionView: View {
 private struct PresenterView: View {
     @ObservedObject var session: PresentationController
     @State private var jump = ""
+    @AppStorage("lecture.width") private var width = 0.34
+    @AppStorage("lecture.split") private var split = 0.53
+    @AppStorage("lecture.font") private var fontSize = 21.0
+    @State private var settings = false
+    @State private var editing = false
     @State private var showSearch = false
     @State private var discussionMinutes = 5
 
@@ -444,7 +505,17 @@ private struct PresenterView: View {
             HStack {
                 Text("第 \(session.index + 1) / \(session.deck.slides.count) 页")
                     .font(.headline).monospacedDigit()
-                Text(slide.section).foregroundStyle(.secondary)
+                Button("布局") { settings.toggle() }.popover(isPresented:$settings) {
+                    VStack {
+                        Slider(value:$width,in:0.26...0.58) { Text("预览栏宽度") }
+                        Slider(value:$split,in:0.3...0.75) { Text("当前页占比") }
+                        Slider(value:$fontSize,in:15...40) { Text("讲稿字号") }
+                    }.frame(width:290).padding()
+                }
+                Button("改字") { editing.toggle() }.popover(isPresented:$editing) {
+                    CorrectionForm(session:session,page:slide).id(slide.id)
+                }
+                Text(slide.section).lineLimit(1).foregroundStyle(.secondary)
                 if slide.isBackup { Text("备用页").foregroundStyle(.secondary) }
                 Spacer()
                 TimelineView(.periodic(from: session.started, by: 1)) { timeline in
@@ -481,7 +552,7 @@ private struct PresenterView: View {
             Divider()
             GeometryReader { geometry in
                 HStack(alignment: .top, spacing: 16) {
-                    previewColumn.frame(width: min(340, max(190, geometry.size.width * 0.34)))
+                    previewColumn.frame(width: max(200, geometry.size.width * width))
                     Divider()
                     speakerColumn.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
@@ -494,12 +565,13 @@ private struct PresenterView: View {
     private var previewColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("当前投影 · 第 \(session.index + 1) 页").font(.headline)
-            SlideSurface(slide: slide, images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
+            LectureFrame(page:slide,images:session.deck.images,canvas:session.deck.pageCanvas,cache:session.imageCache,step:session.buildStep,since:session.buildSince)
+                .overlay { LecturePointer(session:session, interactive:true) }
                 .overlay { PresentationInk(session: session, interactive: true) }
-                .frame(maxHeight: 170)
+                .frame(maxHeight: 320 * split)
             HStack {
-                Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil)
-                Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil)
+                Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil && session.buildStep == 0)
+                Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil && session.buildStep >= session.builds)
                 Spacer(minLength: 5)
                 BackupPageMenu(session: session)
             }
@@ -510,7 +582,7 @@ private struct PresenterView: View {
             Text("下一页").font(.headline)
             if let next = session.sequentialIndex(1) {
                 SlideSurface(slide: session.deck.slides[next], images: session.deck.images, canvas: session.deck.pageCanvas, imageCache: session.imageCache)
-                    .frame(maxHeight: 150)
+                    .frame(maxHeight: 320 * (1-split))
             } else {
                 Text("已到最后一页").foregroundStyle(.secondary)
             }
@@ -537,7 +609,7 @@ private struct PresenterView: View {
                         let current = index == session.noteIndex
                         HStack(alignment: .top, spacing: 9) {
                             Rectangle().fill(current ? Color.accentColor : Color.clear).frame(width: 4)
-                            Text(session.notes[index]).font(.system(size: 21, weight: current ? .semibold : .regular))
+                            Text(session.notes[index]).font(.system(size: fontSize, weight: current ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 8)
                         }
@@ -587,7 +659,13 @@ private struct ProjectionTools: View {
     @ObservedObject var session: PresentationController
 
     var body: some View {
-        Menu("放映工具") {
+        Menu(session.recording == nil ? "放映工具" : "● 录音中") {
+            if session.recording != nil { Button("停止录音") { session.mark("stop"); session.endRecording() } }
+            ForEach(Array(["关闭指示","激光笔","聚光灯","局部放大"].indices),id:\.self) { n in
+                Button(["关闭指示","激光笔","聚光灯","局部放大"][n]) {
+                    session.drawingEnabled = false; session.pointerMode = n
+                }
+            }
             ForEach(session.movies) { item in
                 Button((session.playingID == item.id ? "暂停或继续 " : "播放 ") + item.label) {
                     session.playMovie(item)
@@ -597,9 +675,9 @@ private struct ProjectionTools: View {
             Button(session.blackScreen ? "恢复投影（B）" : "黑屏（B）", action: session.toggleBlack)
             Button(session.whiteScreen ? "恢复投影（W）" : "白屏（W）", action: session.toggleWhite)
             Button(session.drawingEnabled ? "停用临时画笔（P）" : "启用临时画笔（P）") {
-                session.drawingEnabled.toggle()
+                session.pointerMode = 0; session.drawingEnabled.toggle()
             }
-            Button("清除本页笔迹") { session.ink.removeAll() }.disabled(session.ink.isEmpty)
+            Button("清除本页笔迹") { session.mark("clear"); session.ink.removeAll() }.disabled(session.ink.isEmpty)
         }
     }
 }
@@ -638,7 +716,7 @@ private struct PresentationInk: View {
                                     lastStroke = session.ink.count - 1
                                 }
                             }
-                            .onEnded { _ in lastStroke = nil })
+                            .onEnded { _ in session.mark("stroke"); lastStroke = nil })
                 }
             }
         }
@@ -662,7 +740,12 @@ private struct PresenterSearchView: View {
             HStack {
                 List(filtered, id: \.self, selection: $active) { index in
                     let page = session.deck.slides[index]
-                    Text("\(index + 1)  \(page.section)  \(page.title)").tag(index)
+                    VStack(alignment:.leading) {
+                        Text("\(index + 1)  \(page.section)  \(page.title)")
+                        if !query.isEmpty, let hit = SlideSearchHit.first(on:page,query:query) {
+                            Text("\(hit.field) · \(hit.before)\(hit.match)\(hit.after)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.tag(index)
                 }
                 if let active {
                     VStack(alignment: .leading, spacing: 6) {
@@ -684,4 +767,82 @@ private struct PresenterSearchView: View {
     private var filtered: [Int] {
         session.deck.slides.indices.filter { query.isEmpty || SlideSearchHit.first(on: session.deck.slides[$0], query: query) != nil }
     }
+}
+
+private struct LecturePointer: View {
+    @ObservedObject var session: PresentationController
+    var interactive:Bool
+    var body:some View {
+        if session.pointerMode != 0 {
+            GeometryReader { g in
+                let w = max(1,g.size.width), h = max(1,g.size.height)
+                let x = session.focus.x*w, y = session.focus.y*h
+                ZStack {
+                    Color.clear
+                    if session.pointerMode == 2 {
+                        Color.black.opacity(0.72)
+                        Circle().frame(width:w*0.23,height:w*0.23).position(x:x,y:y).blendMode(.destinationOut)
+                    } else if session.pointerMode == 1 || session.dualScreen && interactive {
+                        Circle().fill(Color.red).overlay(Circle().stroke(.white)).frame(width:13,height:13).position(x:x,y:y)
+                    }
+                }.compositingGroup().clipped().contentShape(Rectangle())
+                .onContinuousHover { event in
+                    if interactive, case .active(let p) = event { session.focus = CGPoint(x:p.x/w,y:p.y/h) }
+                }
+                .onTapGesture { session.step(1) }
+            }.allowsHitTesting(interactive)
+        }
+    }
+}
+
+private struct CorrectionForm:View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var session:PresentationController
+    var page:Slide
+    @State private var selected:UUID?
+    @State private var value = ""
+    @State private var failed = false
+    var body:some View {
+        let items = page.objects.filter { $0.kind == .text && $0.decorationSource == nil && $0.teacherOnly != true }
+        VStack(alignment:.leading) {
+            Text("仅教师可见 · 应用后同步到投影与原稿").font(.headline)
+            Picker("文本框",selection:$selected) {
+                Text("请选择").tag(nil as UUID?)
+                ForEach(items) { item in Text(String(item.text.prefix(35))).tag(Optional(item.id)) }
+            }.onChange(of:selected) { _,id in value = items.first(where:{$0.id == id})?.text ?? ""; failed = false }
+            TextEditor(text:$value).font(.body).frame(height:160)
+            if failed { Text("原稿或显示器已变更，未应用修改。") }
+            HStack {
+                Button("取消") { dismiss() }
+                Button("应用") {
+                    if let selected, session.correct(page.id,selected,value) { dismiss() } else { failed = true }
+                }.disabled(selected == nil || !session.dualScreen)
+            }
+        }.padding().frame(width:410)
+    }
+}
+
+final class LectureRecording {
+    private let recorder:AVAudioRecorder
+    private let file:FileHandle
+    init(_ folder:URL) throws {
+        let dir = folder.appendingPathComponent("KongSlides-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+        let events = dir.appendingPathComponent("timeline.jsonl")
+        try Data().write(to:events)
+        file = try FileHandle(forWritingTo:events)
+        recorder = try AVAudioRecorder(url:dir.appendingPathComponent("lecture.m4a"),settings:[
+            AVFormatIDKey:kAudioFormatMPEG4AAC, AVSampleRateKey:44100, AVNumberOfChannelsKey:1, AVEncoderBitRateKey:96000
+        ])
+        guard recorder.record() else { throw NSError(domain:"KongSlides",code:1,userInfo:[NSLocalizedDescriptionKey:"无法启动麦克风录音。"]) }
+    }
+    func add(_ event:String,_ index:Int,_ page:UUID,_ step:Int,_ stroke:[CGPoint]?) throws {
+        guard recorder.isRecording else { throw NSError(domain:"KongSlides",code:2,userInfo:[NSLocalizedDescriptionKey:"课堂录音已中断。"]) }
+        var row:[String:Any] = ["event":event,"seconds":recorder.currentTime,"page":index+1,"id":page.uuidString,"step":step]
+        if let stroke { row["points"] = stroke.map { [Double($0.x),Double($0.y)] } }
+        var data = try JSONSerialization.data(withJSONObject:row)
+        data.append(10)
+        try file.write(contentsOf:data)
+    }
+    func finish() { recorder.stop(); try? file.close() }
 }

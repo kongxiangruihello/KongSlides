@@ -25,6 +25,7 @@ struct SlideSurface: View {
     var canvas: SlideCanvas = .widescreen
     var imageCache: SlideImageCache? = nil
     var thumbnail = false
+    var motion: [UUID:Double] = [:]
     var didDraw: ((Double, Double) -> Void)? = nil
 
     var body: some View {
@@ -36,7 +37,7 @@ struct SlideSurface: View {
                 visible.objects.removeAll { $0.id == omittedObject || hiddenObjects.contains($0.id) }
                 context.translateBy(x: 0, y: size.height)
                 context.scaleBy(x: size.width / canvas.width, y: -size.height / canvas.height)
-                SlideDrawing.draw(visible, images: images, in: context, canvas: canvas,
+                SlideDrawing.draw(visible, images: images, in: context, canvas: canvas, motion: motion,
                                   cachedPicture: imageCache.map { cache in
                     { data, id in
                         let start = OpenTiming.now
@@ -100,6 +101,7 @@ struct EditorView: View {
     @State private var notesFocus = false
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
+    @State private var effectsSheet = false
     @State private var mediaSheet = false
     @State private var academicSheet = false
     @AppStorage("academic.grid") private var academicGrid = false
@@ -343,6 +345,15 @@ struct EditorView: View {
                 var copy = original
                 copy.importedTitle = name + "（恢复）"
                 return session.replace(with: copy, markEdited: true)
+            }
+        }
+        .sheet(isPresented: $effectsSheet) {
+            LectureStudio(page: slide, images: deck.images, canvas: deck.pageCanvas, selected: objectID) { value, all in
+                var updated = deck
+                guard let i = updated.slides.firstIndex(where: { $0.id == value.id }) else { return }
+                updated.slides[i] = value
+                if all { for j in updated.slides.indices { updated.slides[j].cut = value.cut } }
+                document.deck = updated
             }
         }
         .sheet(isPresented: $mediaSheet) {
@@ -622,6 +633,8 @@ struct EditorView: View {
                     Toggle("标尺与网格", isOn: $academicGrid)
                 }
                 Section("课堂与放映") {
+                    Button("动画与转场…") { focusCanvas(); effectsSheet = true }
+                    Button("录制课堂并放映…") { beginRecordedShow() }
                     Button("自定义放映顺序…") { classroomSheet = .shows }
                     Button("课后回顾…") { classroomSheet = .review }.disabled(deck.classroomReview == nil)
                     Button("排练放映并计时…", action: startRehearsal)
@@ -2520,12 +2533,36 @@ struct EditorView: View {
         }
     }
 
+    private func beginRecordedShow() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "选择保存位置。将录制麦克风声音并记录翻页、动画和笔迹，请先征得参与者同意。"
+        panel.prompt = "录音并放映"
+        let source = documentIdentity
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        Task { @MainActor in
+            guard await AVCaptureDevice.requestAccess(for:.audio) else { linkedError = "请在系统设置中允许麦克风访问。"; return }
+            guard session.identity == source else { return }
+            startClassroomShow(fromCurrent:true)
+            do { try presenter.record(in:folder) }
+            catch { presenter.stop(); linkedError = error.localizedDescription }
+        }
+    }
+
     private func startClassroomShow(_ show: ClassroomShow? = nil, fromCurrent: Bool = false) {
         let sourceID = documentIdentity
         let resume = fromCurrent ? session.activePageID : deck.classroomReview?.resumePage
         let start = resume.flatMap { page in deck.slides.firstIndex { $0.id == page } } ?? index
         previewPlayback.stop()
-        if !presenter.start(deck: deck, at: start, show: show, onReview: { review in
+        if !presenter.start(deck: deck, at: start, show: show, onCorrection: { page,id,old,value in
+            guard session.identity == sourceID,
+                  let p = document.deck.slides.firstIndex(where:{$0.id == page}),
+                  let i = document.deck.slides[p].objects.firstIndex(where:{$0.id == id && $0.text == old}) else { return false }
+            document.deck.slides[p].objects[i].replaceText(with:value)
+            return true
+        }, onReview: { review in
             guard session.identity == sourceID else { return }
             document.deck.classroomReview = review
             session.rememberPage(review.lastPage, for: sourceID)

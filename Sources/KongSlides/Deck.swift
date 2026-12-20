@@ -34,6 +34,7 @@ struct SlidesDocument {
 
 enum SlideDrawing {
     static func draw(_ slide: Slide, images: [UUID: Data], in context: CGContext, canvas: SlideCanvas = .widescreen,
+                     motion: [UUID:Double] = [:],
                      cachedPicture: ((Data, UUID) -> CGImage?)? = nil) {
         // PDF and the SwiftUI canvas both enter here in bottom-left coordinates.
         let height = canvas.height
@@ -45,6 +46,11 @@ enum SlideDrawing {
                               width: object.width, height: object.height)
             context.saveGState()
             defer { context.restoreGState() }
+            if let opacity = motion[object.id] {
+                context.setAlpha(opacity)
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            defer { if motion[object.id] != nil { context.endTransparencyLayer() } }
             if object.kind != .image, let appearance = object.pictureAppearance {
                 context.translateBy(x: rect.midX, y: rect.midY)
                 context.rotate(by: -appearance.clockwiseRadians)
