@@ -39,3 +39,40 @@ final class SourcePresentationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 }
+
+extension SourcePresentationTests {
+    func testCancelledCopyAndAliasesProtectBothFiles() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.pptx")
+        let destination = root.appendingPathComponent("existing.pptx")
+        try PowerPoint.write(Deck(slides: [.titleSlide("经学", subtitle: "原稿")]), to: source)
+        let original = try Data(contentsOf: source)
+        let previous = Data("existing file".utf8)
+        try previous.write(to: destination)
+        let deck = try PowerPoint.read(source, prepareImage: { $0 }).deck
+        let package = SourcePresentation(url: source, stamp: try XCTUnwrap(NativeDocumentStamp(at: source)), original: deck)
+        let hard = root.appendingPathComponent("hard.pptx")
+        let soft = root.appendingPathComponent("soft.pptx")
+        try fm.linkItem(at: source, to: hard)
+        try fm.createSymbolicLink(at: soft, withDestinationURL: source)
+        for alias in [hard, soft] {
+            XCTAssertThrowsError(try package.write(deck, to: alias))
+        }
+        let task = Task<Int, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try package.write(deck, to: destination)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled export replaced an existing file")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: destination), previous)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        try Data("external change".utf8).write(to: source, options: .atomic)
+        XCTAssertThrowsError(try package.write(deck, to: destination))
+        XCTAssertEqual(try Data(contentsOf: destination), previous)
+    }
+}
