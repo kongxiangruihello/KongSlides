@@ -160,6 +160,14 @@ struct SourcePresentation {
             }
             let saved = doc.xmlData
             guard try xml(saved).rootElement() != nil else { throw unsupported }
+            // Verify XML we did not intend to edit inside an otherwise edited page.
+            guard let originalBytes = try zip.part(path, maximum: 4 << 20, optional: false) else { throw unsupported }
+            let originalDoc = try xml(originalBytes)
+            let savedDoc = try xml(saved)
+            let protected = "//*[local-name()='timing' or local-name()='transition' or local-name()='graphicFrame' and not(.//*[local-name()='tbl']) or local-name()='AlternateContent' or local-name()='oleObj']"
+            let before = try originalDoc.nodes(forXPath: protected).map { $0.xmlString }
+            let after = try savedDoc.nodes(forXPath: protected).map { $0.xmlString }
+            guard before == after else { throw unsupported }
             edits[path] = saved
             check.objects = new.objects
         }
