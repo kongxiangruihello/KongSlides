@@ -637,3 +637,40 @@ final class EditorFileSession {
         }
     }
 }
+
+extension EditorFileSession {
+    func saveBackToPowerPoint(in window: NSWindow) async {
+        guard screen == .editor, !opening, !saving, !saveDialogOpen,
+              window.attachedSheet == nil, endTextEditing() else { return }
+        guard let source = sourcePackage, fileURL == nil else {
+            error = "请直接打开原始 PPTX 后使用此命令。其他课件请使用“另存为 PPTX”。"
+            return
+        }
+        guard isEdited else { return }
+        let alert = NSAlert()
+        alert.messageText = "保存回“" + source.url.lastPathComponent + "”？"
+        alert.informativeText = "先核对导出内容并在同一文件夹备份原件。核对失败时不会重建并覆盖原件。"
+        alert.addButton(withTitle: "保存并备份")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        saving = true
+        defer { saving = false }
+        let snapshot = document.deck
+        let token = identity
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try source.saveOriginal(snapshot)
+            }.value
+            guard identity == token else { return }
+            sourcePackage = SourcePresentation(url: source.url, stamp: result.0, original: snapshot)
+            savedDeck = snapshot
+            savedStamp = result.0
+            error = nil
+            exportReceipt = .init(url: source.url, audit: result.2)
+            statusChanged?()
+        } catch {
+            guard identity == token else { return }
+            self.error = error.localizedDescription
+        }
+    }
+}
