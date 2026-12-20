@@ -1376,6 +1376,7 @@ struct EditorView: View {
                               moveObjects(dragged: object.id, by: CGSize(width: offset.width / scale, height: offset.height / scale))
                           })
                 .frame(width: width, height: height)
+                .contextMenu { pictureSaveOptions(object) }
                 .overlay(alignment: .topTrailing) { if objectID == object.id { overflowIndicator(object) } }
                 .position(x: object.x * scale + width / 2, y: object.y * scale + height / 2)
         }
@@ -1529,6 +1530,7 @@ struct EditorView: View {
                             if object.movie != nil {
                                 Label("选中视频可预览，放映时也可按 V 播放", systemImage: "video")
                             } else {
+                                Menu("另存为图片") { pictureSaveOptions(object) }
                                 cropControls(object)
                                 pictureAppearanceControls(object)
                             }
@@ -1597,6 +1599,7 @@ struct EditorView: View {
                         .background(objectID == object.id ? Color.accentColor.opacity(0.12) : .clear,
                                     in: .rect(cornerRadius: 4))
                         .contextMenu {
+                            pictureSaveOptions(object)
                             Button("重命名对象…") { objectName = object.objectName ?? ""; renameTarget = object }
                             Button(hiddenObjects.contains(object.id) ? "显示对象" : "临时隐藏对象") {
                                 if !hiddenObjects.insert(object.id).inserted { hiddenObjects.remove(object.id) }
@@ -2544,6 +2547,35 @@ struct EditorView: View {
                 }.value
                 exportReceipt = .init(url: url)
             } catch { exportReceipt = .init(url: url, success: false, report: [error.localizedDescription]) }
+        }
+    }
+
+    @ViewBuilder private func pictureSaveOptions(_ object:SlideObject) -> some View {
+        if object.kind == .image, object.movie == nil, let id = object.imageID, let data = deck.images[id] {
+            Button("另存为图片（PNG）…") { savePicture(object,data,.png) }
+            Button("另存为图片（JPEG）…") { savePicture(object,data,.jpeg) }
+            Button("另存课件内原图…") { savePicture(object,data,.original) }
+        }
+    }
+
+    private func savePicture(_ object:SlideObject,_ data:Data,_ format:PictureExport.Format) {
+        let panel = NSSavePanel()
+        let type:UTType
+        do { type = try PictureExport.type(format,data) }
+        catch { linkedError = "无法识别图片格式，请选择另存为 PNG。"; return }
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = PictureExport.filename(object.label,page:index+1,type:type)
+        panel.message = format == .original ? "保存课件中存储的图片，包含被裁剪掉的部分。" : "仅保存这张图片，保留裁剪、旋转和外观。" + (format == .jpeg ? "透明区域将使用白底。" : "")
+        guard panel.runModal() == .OK,let url = panel.url else { return }
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority:.userInitiated) {
+                    let bytes = try PictureExport.encode(object,data:data,format:format)
+                    try bytes.write(to:url,options:.atomic)
+                }.value
+                exportReceipt = .init(url:url)
+            } catch { exportReceipt = .init(url:url,success:false,report:[error.localizedDescription]) }
         }
     }
 

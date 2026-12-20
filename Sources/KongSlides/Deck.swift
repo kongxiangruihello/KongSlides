@@ -69,34 +69,7 @@ enum SlideDrawing {
                     context.strokePath()
                 }
             case .image:
-                context.saveGState()
-                if let appearance = object.pictureAppearance {
-                    context.setAlpha(appearance.opacity)
-                    context.translateBy(x: rect.midX, y: rect.midY)
-                    context.rotate(by: -appearance.clockwiseRadians)
-                    context.scaleBy(x: appearance.flipHorizontal ? -1 : 1, y: appearance.flipVertical ? -1 : 1)
-                    context.translateBy(x: -rect.midX, y: -rect.midY)
-                }
-                context.clip(to: rect)
-                if let shape = object.presetShape {
-                    context.addPath(OfficeDrawing.path(shape, in:rect))
-                    context.clip()
-                }
-                let target = object.pictureCrop?.imageRect(inside: rect) ?? rect
-                if let scene = minds[object.id] {
-                    context.translateBy(x:target.minX,y:target.minY)
-                    context.scaleBy(x:target.width/960,y:target.height/540)
-                    scene.draw(context)
-                } else if let data = object.vectorPDF,
-                   (object.pictureAppearance?.brightness ?? 0) == 0, (object.pictureAppearance?.contrast ?? 0) == 0,
-                   let provider = CGDataProvider(data:data as CFData), let doc = CGPDFDocument(provider),
-                   let page = doc.page(at:1) {
-                    context.concatenate(page.getDrawingTransform(.mediaBox, rect:target, rotate:0, preserveAspectRatio:false))
-                    context.drawPDFPage(page)
-                } else if let id = object.imageID, let data = images[id], let image = cachedPicture?(data,id) ?? picture(data) {
-                    context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: target)
-                }
-                context.restoreGState()
+                drawPicture(object,in:rect,images:images,context:context,minds:minds,cachedPicture:cachedPicture)
             case .text:
                 drawText(object, in: rect, context: context)
             case .connector:
@@ -110,6 +83,38 @@ enum SlideDrawing {
             let inset = min(16.0, canvas.width / 8)
             drawText(text, in: CGRect(x: inset, y: 2, width: canvas.width - inset * 2, height: 23), context: context)
         }
+    }
+
+    static func drawPicture(_ object:SlideObject,in rect:CGRect,images:[UUID:Data],context:CGContext,
+                            minds:[UUID:MindScene] = [:],cachedPicture:((Data,UUID)->CGImage?)? = nil) {
+        context.saveGState()
+        if let appearance = object.pictureAppearance {
+            context.setAlpha(appearance.opacity)
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.rotate(by: -appearance.clockwiseRadians)
+            context.scaleBy(x: appearance.flipHorizontal ? -1 : 1, y: appearance.flipVertical ? -1 : 1)
+            context.translateBy(x: -rect.midX, y: -rect.midY)
+        }
+        context.clip(to: rect)
+        if let shape = object.presetShape {
+            context.addPath(OfficeDrawing.path(shape, in:rect))
+            context.clip()
+        }
+        let target = object.pictureCrop?.imageRect(inside: rect) ?? rect
+        if let scene = minds[object.id] {
+            context.translateBy(x:target.minX,y:target.minY)
+            context.scaleBy(x:target.width/960,y:target.height/540)
+            scene.draw(context)
+        } else if let data = object.vectorPDF,
+           (object.pictureAppearance?.brightness ?? 0) == 0, (object.pictureAppearance?.contrast ?? 0) == 0,
+           let provider = CGDataProvider(data:data as CFData), let doc = CGPDFDocument(provider),
+           let page = doc.page(at:1) {
+            context.concatenate(page.getDrawingTransform(.mediaBox, rect:target, rotate:0, preserveAspectRatio:false))
+            context.drawPDFPage(page)
+        } else if let id = object.imageID, let data = images[id], let image = cachedPicture?(data,id) ?? picture(data) {
+            context.draw(OfficeDrawing.adjusted(image, object.pictureAppearance), in: target)
+        }
+        context.restoreGState()
     }
 
     private static func drawConnector(_ line: SlideConnector, object: SlideObject, canvasHeight: CGFloat, context: CGContext) {

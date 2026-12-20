@@ -21,6 +21,12 @@ struct MindBoard:View {
     @State private var dataOpen = false
     @State private var source = ""
     @State private var message = ""
+    @AppStorage("mind.input.width") private var inputWidth = 238.0
+    @AppStorage("mind.input.height") private var inputHeight = 86.0
+    @State private var inputStart:CGRect?
+    @State private var fromTop = false
+    @State private var nodeStart:CGRect?
+    @State private var nodeSize:CGSize?
     @State private var drag:CGPoint?
     @State private var noteOpen = false
     @State private var note = ""
@@ -36,7 +42,11 @@ struct MindBoard:View {
         object = page.objects.first(where:{$0.id == request.target}) ?? SlideObject(kind:.image,x:(canvas.width-960*f)/2,y:(canvas.height-540*f)/2,width:960*f,height:540*f)
     }
     var node:MindNodeData { tree.nodes.first(where:{$0.id == selected}) ?? tree.nodes[0] }
-    var scene:MindScene { MindScene(tree,title:title,selected:selected) }
+    var scene:MindScene {
+        var draft = tree
+        if let nodeSize,let i = draft.nodes.firstIndex(where:{$0.id == selected}) { draft.nodes[i].customSize = nodeSize }
+        return MindScene(draft,title:title,selected:selected)
+    }
     var preview:Slide {
         var p = page
         if request.newMind { p.objects.append(object) }
@@ -269,21 +279,65 @@ struct MindBoard:View {
                 let x = (object.x+localPoint.x)*scale, y = (object.y+localPoint.y)*scale
                 let gap = r.height*scale*object.height/1080+27
                 if editing {
-                    MindText(value:$input,done:finish,child:{add(0)},sibling:{add(1)},cancel:{editing = false})
-                        .frame(width:228,height:64).padding(5)
-                        .background(.background,in:RoundedRectangle(cornerRadius:8))
-                        .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.accentColor,lineWidth:2))
-                        .position(x:max(120,min(canvas.width*scale-120,x)),y:max(38,min(canvas.height*scale-38,y)))
-                        .id(selected)
+                    inputBox(CGPoint(x:x,y:y),scale:scale).id(selected)
                 } else {
+                    nodeHandle(r,scale:scale)
                     floating(view.expandable.contains(selected))
                         .position(x:max(166,min(canvas.width*scale-166,x)),
                                   y:min(canvas.height*scale-22,y-gap < 23 ? y+gap : y-gap))
                 }
             }
-        }.disabled(dataOpen)
+        }.coordinateSpace(name:"mindBoard").disabled(dataOpen)
     }
 
+    func inputBox(_ center:CGPoint,scale:CGFloat) -> some View {
+        let limit = CGSize(width:canvas.width*scale,height:canvas.height*scale)
+        let frame = MindResize.input(center: center, preferred:CGSize(width:inputWidth,height:inputHeight),limit:limit)
+        let origin = inputStart.map { start in
+            fromTop ? CGPoint(x:start.maxX-frame.width,y:start.maxY-frame.height) : start.origin
+        } ?? frame.origin
+        return MindText(value:$input,done:finish,child:{add(0)},sibling:{add(1)},cancel:{editing = false})
+            .padding(.leading,18).padding(.trailing,6).padding(.top,5).padding(.bottom,17)
+            .frame(width:frame.width,height:frame.height)
+            .background(.background,in:RoundedRectangle(cornerRadius:8))
+            .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.accentColor,lineWidth:2))
+            .overlay(alignment:.bottomTrailing) { grip(frame,limit,false) }
+            .overlay(alignment:.topLeading) { grip(frame,limit,true) }
+            .position(x:origin.x+frame.width/2,y:origin.y+frame.height/2)
+            .onDisappear { inputStart = nil }
+    }
+    func grip(_ frame:CGRect,_ limit:CGSize,_ top:Bool) -> some View {
+        Image(systemName:top ? "arrow.up.left" : "arrow.down.right")
+            .font(.system(size:11,weight:.bold)).foregroundStyle(Color.accentColor)
+            .frame(width:19,height:17).contentShape(Rectangle())
+            .help("拖动调整输入框宽度和高度，双击恢复默认尺寸")
+            .onTapGesture(count:2) { inputWidth = 238; inputHeight = 86 }
+            .gesture(DragGesture(minimumDistance:2,coordinateSpace:.named("mindBoard")).onChanged { v in
+                let start = inputStart ?? frame
+                fromTop = top; inputStart = start
+                let size = MindResize.drag(start,by:v.translation,limit:limit,fromTop:top)
+                inputWidth = size.width; inputHeight = size.height
+            }.onEnded { _ in inputStart = nil })
+    }
+    func nodeHandle(_ box:CGRect,scale:CGFloat) -> some View {
+        let p = ChartCoordinates(object).local(CGPoint(x:box.maxX,y:box.minY))
+        return RoundedRectangle(cornerRadius:3).fill(.white)
+            .overlay(RoundedRectangle(cornerRadius:3).stroke(Color.accentColor,lineWidth:2))
+            .frame(width:11,height:11).padding(5).contentShape(Rectangle())
+            .help("拖动调整节点尺寸，双击恢复自动尺寸")
+            .onTapGesture(count:2) { style { $0.customSize = nil } }
+            .gesture(DragGesture(minimumDistance:2,coordinateSpace:.named("mindBoard")).onChanged { v in
+                let start = nodeStart ?? box
+                nodeStart = start
+                let a = local(v.startLocation,scale), b = local(v.location,scale)
+                nodeSize = CGSize(width:min(960,max(24,start.width+2*(b.x-a.x))),
+                                  height:min(540,max(16,start.height-2*(b.y-a.y))))
+            }.onEnded { _ in
+                if let nodeSize { style { $0.customSize = nodeSize } }
+                nodeStart = nil; nodeSize = nil
+            })
+            .position(x:(object.x+p.x)*scale,y:(object.y+p.y)*scale)
+    }
     func floating(_ hasKids:Bool) -> some View {
         HStack(spacing:9) {
             Button { edit(selected) } label:{ Image(systemName:"pencil") }.help("编辑节点")
@@ -295,6 +349,8 @@ struct MindBoard:View {
             Menu {
                 Button("复制分支",action:copyBranch)
                 Button("粘贴为子级",action:pasteBranch)
+                Button("恢复节点自动尺寸") { style { $0.customSize = nil } }
+                Button("恢复输入框默认尺寸") { inputWidth = 238; inputHeight = 86 }
                 Button("取消手动定位") { style { $0.point = nil } }
                 Divider()
                 Menu("字体") {
@@ -373,6 +429,8 @@ private struct MindText:NSViewRepresentable {
         scroll.hasVerticalScroller = true
         let field = Field(frame:NSRect(x:0,y:0,width:220,height:64))
         field.isRichText = false; field.font = .systemFont(ofSize:17)
+        field.isHorizontallyResizable = false
+        field.minSize = CGSize(width:0,height:30)
         field.isVerticallyResizable = true; field.autoresizingMask = [.width]
         field.textContainer?.widthTracksTextView = true
         field.string = value; field.owner = self
@@ -380,6 +438,26 @@ private struct MindText:NSViewRepresentable {
         DispatchQueue.main.async { field.window?.makeFirstResponder(field); field.selectAll(nil) }
         return scroll
     }
-    func updateNSView(_ view:NSScrollView,context:Context) { (view.documentView as? Field)?.owner = self }
+    func updateNSView(_ view:NSScrollView,context:Context) {
+        guard let field = view.documentView as? Field else { return }
+        field.owner = self
+        if view.contentSize.width > 1 && field.frame.width != view.contentSize.width {
+            field.setFrameSize(CGSize(width:view.contentSize.width,height:field.frame.height))
+        }
+    }
     static func dismantleNSView(_ view:NSScrollView,coordinator:()) { (view.documentView as? Field)?.owner = nil }
+}
+
+enum MindResize {
+    static func input(center:CGPoint,preferred:CGSize,limit:CGSize) -> CGRect {
+        let w = min(limit.width,max(150,preferred.width)), h = min(limit.height,max(58,preferred.height))
+        return CGRect(x:max(0,min(limit.width-w,center.x-w/2)),y:max(0,min(limit.height-h,center.y-h/2)),width:w,height:h)
+    }
+    static func drag(_ start:CGRect,by delta:CGSize,limit:CGSize,fromTop:Bool = false) -> CGSize {
+        let roomX = fromTop ? start.maxX : limit.width-start.minX
+        let roomY = fromTop ? start.maxY : limit.height-start.minY
+        let sign:CGFloat = fromTop ? -1 : 1
+        return CGSize(width:min(roomX,max(150,start.width+sign*delta.width)),
+                      height:min(roomY,max(58,start.height+sign*delta.height)))
+    }
 }

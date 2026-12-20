@@ -9,6 +9,7 @@ struct MindNodeData: Codable, Equatable, Identifiable {
     var symbol = ""
     var picture:Data?
     var point:CGPoint?
+    var customSize:CGSize?
     var folded = false
     var bold = false
     var font = ""
@@ -37,7 +38,7 @@ struct MindTree: Codable, Equatable {
     }
     var valid:Bool {
         guard !nodes.isEmpty, nodes[0].parent == nil, Set(nodes.map(\.id)).count == nodes.count,
-              nodes.allSatisfy({ (8...72).contains($0.size) && ($0.point?.x.isFinite ?? true) && ($0.point?.y.isFinite ?? true) }) else { return false }
+              nodes.allSatisfy({ ($0.customSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && (8...72).contains($0.size) && ($0.point?.x.isFinite ?? true) && ($0.point?.y.isFinite ?? true) }) else { return false }
         return branch(nodes[0].id).count == nodes.count
     }
     var source:String {
@@ -174,7 +175,9 @@ struct MindScene {
         }
         if focus == nil {
             for j in nodes.indices {
-                if let p = nodes[j].point {
+                if nodes[j].point != nil || nodes[j].customSize != nil {
+                    let p = nodes[j].point ?? CGPoint(x:boxes[j].midX,y:boxes[j].midY)
+                    if let size = nodes[j].customSize { boxes[j].size = size }
                     let w = boxes[j].width,h = boxes[j].height
                     boxes[j].origin = CGPoint(x:max(0,min(960-w,p.x-w/2)),y:max(0,min(540-h,p.y-h/2)))
                 }
