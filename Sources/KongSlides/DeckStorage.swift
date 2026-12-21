@@ -19,7 +19,7 @@ enum LargeMedia {
 // Internal snapshots only. User documents stay portable, single-file JSON.
 struct DeckStorage {
     let folder: URL
-    private struct Manifest: Codable {
+    private struct Manifest: Codable, Equatable {
         let header: String
         let pages: [String]
         let assets: [String]
@@ -120,13 +120,13 @@ struct DeckStorage {
             }
         }
         let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted(), imageKeys: imageKeys, grouped: grouped ? true : nil)
-        let key = try store(JSONEncoder().encode(manifest))
+        let key = try store(encoder.encode(manifest))
         var previousKeys = Set<String>()
         let backup = folder.appendingPathComponent("previous")
         if keepPrevious {
             for candidate in [pointer,backup] {
                 guard let old = try? String(contentsOf:candidate,encoding:.utf8),old != key,
-                      let prior = try? JSONDecoder().decode(Manifest.self,from:read(old)) else { continue }
+                      let prior = try? JSONDecoder().decode(Manifest.self,from:read(old)),prior != manifest else { continue }
                 previousKeys = Set(prior.assets + prior.pages + [prior.header,old])
                 if candidate != backup { try Data(old.utf8).write(to:backup,options:.atomic) }
                 break

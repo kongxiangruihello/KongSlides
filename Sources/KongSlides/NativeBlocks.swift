@@ -13,19 +13,20 @@ final class NativeBlockInput:@unchecked Sendable {
               let h = try? FileHandle(forReadingFrom:url),NativeOpenCache.Identity(url) == stamp else { return nil }
         handle = h; count = size
     }
+    static func window(_ fd:Int32,_ range:Range<Int>) throws -> Data {
+        let page = Int(getpagesize())
+        let delta = range.lowerBound % page
+        let length = range.count+delta
+        guard let ptr = mmap(nil,length,PROT_READ | PROT_WRITE,MAP_PRIVATE,fd,off_t(range.lowerBound-delta)),ptr != MAP_FAILED else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return Data(bytesNoCopy:ptr.advanced(by:delta),count:range.count,deallocator:.custom { start,n in
+            munmap(start.advanced(by:-delta),n+delta)
+        })
+    }
     func read(_ range:Range<Int>) throws -> Data {
         guard range.lowerBound >= 0,range.upperBound <= count else { throw CocoaError(.fileReadCorruptFile) }
-        var buffer = Data(count:range.count)
-        try buffer.withUnsafeMutableBytes { (raw:UnsafeMutableRawBufferPointer) in
-            var done = 0
-            while done < raw.count {
-                let n = pread(handle.fileDescriptor,raw.baseAddress!.advanced(by:done),raw.count-done,off_t(range.lowerBound+done))
-                if n < 0 && errno == EINTR { continue }
-                guard n > 0 else { throw CocoaError(.fileReadCorruptFile) }
-                done += n
-            }
-        }
-        return buffer
+        return try Self.window(handle.fileDescriptor,range)
     }
     // Only the serial index pass uses this sliding read-ahead window.
     private var window = Data()
@@ -84,12 +85,12 @@ enum NativeBlocks {
         let h = try FileHandle(forReadingFrom:file)
         defer { try? h.close() }
         var hash = SHA256()
-        while try autoreleasepool(invoking:{ () throws -> Bool in
+        for start in stride(from:0,to:Int(block.file.size),by:chunk) {
             try Task.checkCancellation()
-            guard let data = try h.read(upToCount:chunk),!data.isEmpty else { return false }
+            let end = min(Int(block.file.size),start+chunk)
+            let data = try NativeBlockInput.window(h.fileDescriptor,start..<end)
             hash.update(data:data)
-            return true
-        }) { }
+        }
         return hash.finalize().map { String(format:"%02x",$0) }.joined() == block.digest
     }
     static func load(_ range:Range<Int>,prior:Block?,source:NativeBlockInput,

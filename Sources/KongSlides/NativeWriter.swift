@@ -67,7 +67,7 @@ enum NativeWriter {
                 for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: chunk) {
                     try Task.checkCancellation()
                     let stop = min(start + chunk, bytes.endIndex)
-                    try append(bytes[start..<stop].base64EncodedData())
+                    try autoreleasepool { try append(bytes[start..<stop].base64EncodedData()) }
                 }
                 if Int(offset)-startOffset >= 4096 {
                     offsets.append(startOffset..<Int(offset))

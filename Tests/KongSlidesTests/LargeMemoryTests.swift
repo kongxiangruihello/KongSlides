@@ -3,6 +3,12 @@ import XCTest
 @testable import KongSlides
 
 final class LargeMemoryTests:XCTestCase {
+    private final class Peak:@unchecked Sendable {
+        private let lock = NSLock()
+        private var top = 0
+        func sample() { let bytes = OpenTiming.footprint ?? 0;lock.withLock { top = max(top,bytes) } }
+        var bytes:Int { lock.withLock { top } }
+    }
     func testCachePressureAndReuse() throws {
         let cache = SlideImageCache()
         let data = try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUt0piYGBgYmBgYGBgAAAIqwC/4jgdqwAAAABJRU5ErkJggg=="))
@@ -74,16 +80,24 @@ final class LargeMemoryTests:XCTestCase {
         for i in 0..<2298 {
             deck.slides.append(Slide(speakerNotes:"讲稿 \(i)",objects:[SlideObject(text:"中国近现代思想史 \(i)"),SlideObject(kind:.image,imageID:ids[i%count])]))
         }
+        let beforeSave = OpenTiming.footprint ?? 0
         try NativeWriter.write(deck,to:url)
+        print("MEMCHECK save full=\(full) before=\(beforeSave/mb) after=\((OpenTiming.footprint ?? 0)/mb)")
         func measure(_ name:String,_ enabled:Bool = true) throws -> NativeReadStats {
             try autoreleasepool {
                 let base = OpenTiming.footprint ?? 0
+                let peak = Peak()
+                let timer = DispatchSource.makeTimerSource(queue:.global(qos:.utility))
+                timer.schedule(deadline:.now(),repeating:.milliseconds(15))
+                timer.setEventHandler { peak.sample() }
+                timer.resume()
+                defer { timer.cancel() }
                 let start = OpenTiming.now
                 let opened = try NativeReader.read(url,useBlocks:enabled)
                 let elapsed = (OpenTiming.now-start)*1000
                 let live = OpenTiming.footprint ?? 0
                 let stats = try XCTUnwrap(opened.stats)
-                print("MEMCHECK full=\(full) mode=\(name) size=\(stats.fileBytes/mb) ms=\(Int(elapsed)) footprintBeforeMiB=\(base/mb) liveMiB=\(live/mb) hits=\(stats.blockHits)/\(stats.blockCount)")
+                print("MEMCHECK full=\(full) mode=\(name) size=\(stats.fileBytes/mb) ms=\(Int(elapsed)) footprintBeforeMiB=\(base/mb) liveMiB=\(live/mb) sampledPeak=\(max(peak.bytes,live)/mb) indexMS=\(Int(stats.indexing*1000)) mediaMS=\(Int(stats.media*1000)) hits=\(stats.blockHits)/\(stats.blockCount)")
                 XCTAssertEqual(opened.deck.slides.count,2298)
                 XCTAssertEqual(opened.deck.images.count,count)
                 for (i,id) in ids.enumerated() {

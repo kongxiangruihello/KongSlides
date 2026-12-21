@@ -4,31 +4,45 @@ import ImageIO
 
 /// Small previews and full editor images have independent memory budgets.
 final class SlideImageCache: @unchecked Sendable {
-    private final class Counter {
-        let lock = NSLock()
-        private var bytes = 0
-        var total:Int { lock.withLock { bytes } }
-        func adjust(_ delta:Int) { lock.withLock { bytes += delta } }
-    }
-    private let counter = Counter()
-    var rasterBytes:Int { counter.total }
     private var generation:UInt64 = 0
-    private final class Entry {
-        let counter:Counter
+    private struct Entry {
+        let data:Data
+        let image:CGImage
+        let raster:Int
         let cost:Int
-        deinit { counter.adjust(-cost) }
-        let data: Data
-        let image: CGImage
-
-        init(data: Data, image: CGImage,counter:Counter,cost:Int) {
-            self.counter = counter; self.cost = cost; counter.adjust(cost)
-            self.data = data
-            self.image = image
-        }
+        var used:UInt64 = 0
     }
-
-    private let previews = NSCache<NSUUID, Entry>()
-    private let full = NSCache<NSUUID, Entry>()
+    private final class Pool {
+        private let lock = NSLock()
+        private var entries = [UUID:Entry]()
+        private var clock:UInt64 = 0
+        private var bytes = 0
+        var totalCostLimit = 0
+        var countLimit = 0
+        var raster:Int { lock.withLock { entries.values.reduce(0) { $0+$1.raster } } }
+        func object(forKey key:UUID) -> Entry? {
+            lock.withLock {
+                guard entries[key] != nil else { return nil }
+                clock &+= 1
+                entries[key]?.used = clock
+                return entries[key]
+            }
+        }
+        func insert(_ item:Entry,id:UUID) {
+            lock.withLock {
+                bytes -= entries.removeValue(forKey:id)?.cost ?? 0
+                while entries.count >= countLimit || bytes+item.cost > totalCostLimit {
+                    guard let key = entries.min(by:{ $0.value.used < $1.value.used })?.key else { break }
+                    bytes -= entries.removeValue(forKey:key)?.cost ?? 0
+                }
+                clock &+= 1; entries[id] = item; entries[id]?.used = clock; bytes += item.cost
+            }
+        }
+        func removeAllObjects() { lock.withLock { entries.removeAll();bytes = 0 } }
+    }
+    var rasterBytes:Int { previews.raster+full.raster }
+    private let previews = Pool()
+    private let full = Pool()
     // Separate locks prevent an unrelated prefetch from delaying the current page.
     private let locks = (0..<32).map { _ in NSLock() }
 
@@ -99,7 +113,7 @@ final class SlideImageCache: @unchecked Sendable {
     func picture(_ data: Data, id: UUID, thumbnail: Bool) -> CGImage? {
         let ticket = pendingLock.withLock { generation }
         let cache = thumbnail ? previews : full
-        let key = id as NSUUID
+        let key = id
         let lock = locks[(thumbnail ? 0 : 16) + (id.hashValue & 15)]
         // A single decode per variant, including concurrently rendered thumbnail rows.
         lock.lock()
@@ -128,7 +142,7 @@ final class SlideImageCache: @unchecked Sendable {
         if !overflow, !storageOverflow, cost <= cache.totalCostLimit {
             pendingLock.withLock {
                 guard generation == ticket,!constrained,!Task.isCancelled else { return }
-                cache.setObject(Entry(data:data,image:image,counter:counter,cost:rasterCost),forKey:key,cost:cost)
+                cache.insert(Entry(data:data,image:image,raster:rasterCost,cost:cost),id:key)
             }
         }
         return image
