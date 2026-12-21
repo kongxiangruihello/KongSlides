@@ -271,14 +271,9 @@ struct MindBoard:View {
         if let id { selected = id; input = ""; editing = true }
     }
     func floating(_ hasKids:Bool) -> some View {
-        HStack(spacing:9) {
-            Button { edit(selected) } label:{ Image(systemName:"pencil") }.help("编辑节点")
-            Button("＋子级") { add(0) }
-            Button("同级") { add(1) }.disabled(node.parent == nil)
-            Button("上级") { add(2) }
-            Button { style { $0.folded.toggle() } } label:{ Image(systemName:node.folded ? "plus.circle" : "minus.circle") }
-                .disabled(!hasKids).help("展开或折叠")
-            Menu {
+        ScholarTools(isRoot:node.parent == nil,hasKids:hasKids,folded:node.folded,
+                     edit:{ edit(selected) },add:{ add($0) },
+                     fold:{ style { $0.folded.toggle() } },remove:remove) {
                 Button("选中全部直接子级",action:selectChildren).disabled(!hasKids)
                 Button("从此节点添加关联线") { startLink() }
                 if node.parent != nil { Button("编辑上级连线") { selectWire(selected) } }
@@ -314,11 +309,7 @@ struct MindBoard:View {
                 Button("插入图片…",action:picture)
                 if node.picture != nil { Button("删除图片") { style { $0.picture = nil } } }
                 Button("备注…") { note = node.note; noteOpen = true }
-            } label:{ Image(systemName:"paintbrush") }.menuStyle(.borderlessButton).frame(width:34).help("样式、图片、备注与分支")
-            Button(action:remove) { Image(systemName:"trash") }.disabled(node.parent == nil).help("删除节点，保留下级")
-        }.buttonStyle(.borderless).controlSize(.small)
-        .padding(.horizontal,12).frame(width:326,height:38)
-        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:10)).shadow(radius:3)
+        }
         .popover(isPresented:$noteOpen) {
             VStack {
                 Text("节点备注 · 仅编辑时可见")

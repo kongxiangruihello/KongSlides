@@ -404,7 +404,7 @@ final class MindCanvasView:NSView {
         if !owner.editing {
             let root = AnyView(owner.floating(scene.expandable.contains(id)))
             if let toolbar { toolbar.rootView = root }
-            else { let host = NSHostingView(rootView:root); toolbar = host; addSubview(host) }
+            else { let host = NSHostingView(rootView:root); host.sizingOptions = []; toolbar = host; addSubview(host) }
         }
         placeTools()
     }
@@ -435,16 +435,11 @@ final class MindCanvasView:NSView {
         let v = visibleRect,r = docRect(scene.boxes[i])
         guard v.intersects(r) else { toolbar.isHidden = true;return }
         let scale = enclosingScrollView?.magnification ?? 1
-        let w = 338/scale,h = 50/scale
-        let x = min(v.maxX-w,max(v.minX,r.midX-w/2))
-        let above = CGRect(x:x,y:r.maxY+8/scale,width:w,height:h)
-        let below = CGRect(x:x,y:r.minY-h-8/scale,width:w,height:h)
-        let candidates = [above,below,CGRect(x:x,y:v.maxY-h,width:w,height:h),CGRect(x:x,y:v.minY,width:w,height:h)]
-        let rect = candidates.first { option in
+        let rect = ScholarBar.placement(in:v,node:r,zoom:scale) { option in
             let area = world.convert(option,from:layer)
-            return v.contains(option) && !scene.boxes.contains(where:{ $0.intersects(area) })
-        } ?? (v.contains(above) ? above : below)
-        toolbar.frame = rect; toolbar.bounds = CGRect(x:0,y:0,width:338,height:50)
+            return scene.boxes.contains(where:{ $0.intersects(area) })
+        }
+        toolbar.frame = rect; toolbar.bounds = CGRect(origin:.zero,size:ScholarBar.size)
     }
 
     override func updateTrackingAreas() {
