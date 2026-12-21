@@ -15,10 +15,10 @@ private final class CenteredClip:NSClipView {
 struct NativeMindPanel:NSViewRepresentable {
     var owner:MindBoard
     var size:CGSize
-    let snapshot:(Int,UUID,Bool,Double,String)
+    let snapshot:(Int,UUID,Bool,Double,String,UUID?,UUID?)
     init(owner:MindBoard,size:CGSize) {
         self.owner = owner; self.size = size
-        snapshot = (owner.revision,owner.selected,owner.editing,owner.zoom,owner.title)
+        snapshot = (owner.revision,owner.selected,owner.editing,owner.zoom,owner.title,owner.wireID,owner.linking)
     }
     func makeNSView(context:Context) -> NSScrollView {
         let scroll = NSScrollView(frame:CGRect(origin:.zero,size:size))
@@ -93,6 +93,13 @@ private final class MindCanvasView:NSView {
     private let heading = CATextLayer(), spine = CALayer(), ring = CALayer(), grip = CALayer(), plus = CATextLayer()
     private var tiles:[UUID:CALayer] = [:]
     private var paths:[UUID:CAShapeLayer] = [:]
+    private var art:[UUID:WireArt] = [:]
+    private var order:[UUID] = []
+    private var chosen:UUID?
+    private var linkStart:UUID?
+    private let handles = CAShapeLayer()
+    private var adjusting:(WireArt,String)?
+    private var draft:WireArt?
     private var lastSelection:UUID?
     private var hover:UUID?
     private var toolbar:NSHostingView<AnyView>?
@@ -119,7 +126,9 @@ private final class MindCanvasView:NSView {
         world.bounds = CGRect(x:0,y:0,width:960,height:540)
         world.backgroundColor = NSColor.white.cgColor
         world.masksToBounds = true
-        for l in [spine,edges,cells,heading,ring,grip,plus] as [CALayer] { world.addSublayer(l) }
+        for l in [spine,edges,cells,heading,ring,grip,plus,handles] as [CALayer] { world.addSublayer(l) }
+        handles.frame = world.bounds
+        handles.strokeColor = NSColor.systemBlue.cgColor; handles.fillColor = NSColor.white.cgColor; handles.lineWidth = 1.6
         edges.frame = world.bounds; cells.frame = world.bounds
         spine.backgroundColor = Palette.color("526B73").cgColor
         heading.alignmentMode = .center; heading.fontSize = 27
@@ -139,7 +148,7 @@ private final class MindCanvasView:NSView {
         monitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak self] e in
             guard let self,let w = self.window,w === e.window,w.attachedSheet == nil,
                   e.keyCode == 49,!(w.firstResponder is NSTextView), self.owner?.dataOpen == false,
-                  self.owner?.noteOpen == false,e.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return e }
+                  self.owner?.wireID == nil,self.owner?.linking == nil,self.owner?.noteOpen == false,e.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return e }
             if e.type == .keyDown {
                 if !e.isARepeat { self.space = true; self.panned = false }
             } else {
@@ -167,7 +176,7 @@ private final class MindCanvasView:NSView {
     }
     @objc private func scrolled(_ n:Notification) {
         guard scene != nil else { return }
-        quiet { syncVisible(false); placeTools() }
+        quiet { syncVisible(false); placeTools(); if let chosen { showHandles(draft ?? art[chosen]) } }
     }
     func quiet(_ block:()->Void) {
         CATransaction.begin(); CATransaction.setDisableActions(true); block(); CATransaction.commit()
@@ -190,12 +199,15 @@ private final class MindCanvasView:NSView {
             let tree = next.tree,title = next.title
             if tree.nodes.count > 250 && scene != nil && !next.editing {
                 pending = Task { @MainActor [weak self] in
-                    let layout = await Task.detached(priority:.userInitiated) { MindScene(tree,title:title) }.value
+                    let output = await Task.detached(priority:.userInitiated) {
+                        let layout = MindScene(tree,title:title)
+                        return (layout,layout.routedWires())
+                    }.value
                     guard !Task.isCancelled,let self,self.generation == ticket else { return }
-                    self.pending = nil; self.install(layout)
+                    self.pending = nil; self.install(output.0,planned:output.1)
                 }
             } else { install(MindScene(tree,title:title)) }
-        } else if scene != nil && (lastSelection != next.selected || editingID != (next.editing ? next.selected : nil)) {
+        } else if scene != nil && (chosen != next.wireID || linkStart != next.linking || lastSelection != next.selected || editingID != (next.editing ? next.selected : nil)) {
             quiet { selection() }
         }
     }
@@ -205,7 +217,7 @@ private final class MindCanvasView:NSView {
         slide.objects.removeAll { $0.id == owner.object.id }
         SlideDrawing.draw(slide,images:owner.images,in:cg,canvas:owner.canvas,cachedPicture:{ [cache] data,id in cache.picture(data,id:id,thumbnail:false) })
     }
-    func install(_ value:MindScene) {
+    func install(_ value:MindScene,planned:[WireArt]? = nil) {
         guard let owner else { return }
         timer?.invalidate(); timer = nil
         if drag != nil {
@@ -219,6 +231,10 @@ private final class MindCanvasView:NSView {
         let duration = was == nil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.0 :
             (was?.layout != value.layout ? 0.25 : (value.nodes.count < (was?.nodes.count ?? 0) ? 0.18 : 0.20))
         scene = value; index = MindIndex(value)
+        adjusting = nil; draft = nil
+        let wires = planned ?? value.routedWires()
+        order = wires.map { $0.key.id }
+        art = Dictionary(uniqueKeysWithValues:wires.map { ($0.key.id,$0) })
         let o = owner.object, geom = ChartCoordinates(o)
         quiet {
             clip.bounds = geom.rect
@@ -234,7 +250,7 @@ private final class MindCanvasView:NSView {
                     fadeOut(layer,duration:min(0.12,duration))
                 }
             }
-            for id in Array(paths.keys) where index.ids[id] == nil {
+            for id in Array(paths.keys) where art[id] == nil {
                 paths.removeValue(forKey:id)?.removeFromSuperlayer()
             }
             for (id,layer) in tiles {
@@ -272,11 +288,11 @@ private final class MindCanvasView:NSView {
             if region.intersects(r) || id == owner?.selected || drag?.skipped.contains(i) == true {
                 if changed || tiles[id] == nil { position(i,duration:duration) }
             } else { tiles.removeValue(forKey:id)?.removeFromSuperlayer() }
-            if let p = scene.parents[i],scene.boxes[p].union(r).intersects(region) {
-                if paths[id] != nil,let old,old.layout == scene.layout,let j = previous?.ids[id],let q = old.parents[j],
-                   old.boxes[j] == r,old.boxes[q] == scene.boxes[p],old.nodes[j].path == scene.nodes[i].path,
-                   old.nodes[j].line == scene.nodes[i].line,old.tint(j) == scene.tint(i),(p == 0) == (q == 0) { continue }
-                if changed || paths[id] == nil { connect(i,duration:duration) }
+        }
+        for id in order {
+            guard let wire = art[id] else { continue }
+            if wire.path.boundingBoxOfPath.insetBy(dx:-12,dy:-12).intersects(region) || wire.caption.intersects(region) || id == chosen {
+                if changed || paths[id] == nil { displayWire(wire) }
             } else { paths.removeValue(forKey:id)?.removeFromSuperlayer() }
         }
     }
@@ -301,31 +317,21 @@ private final class MindCanvasView:NSView {
         scene.draw(cg,only:i)
         tile.contents = cg.makeImage()
     }
-    func connect(_ i:Int,duration:Double = 0) {
-        guard let p = scene.parents[i] else { return }
-        let node = scene.nodes[i], a = scene.boxes[p], b = scene.boxes[i]
-        let edge = paths[node.id] ?? CAShapeLayer()
+    func displayWire(_ wire:WireArt) {
+        let id = wire.key.id
+        let edge = paths[id] ?? CAShapeLayer()
         if edge.superlayer == nil {
-            edge.frame = world.bounds; edge.fillColor = nil; edge.lineCap = .round
-            edges.addSublayer(edge); paths[node.id] = edge
+            edge.frame = world.bounds; edge.fillColor = nil
+            edges.addSublayer(edge); paths[id] = edge
         }
-        let path = CGMutablePath()
-        let start = CGPoint(x:a.midX,y:a.midY),end = CGPoint(x:b.midX,y:b.midY)
-        let v = scene.layout == .down || scene.layout == .org
-        let c = v ? CGPoint(x:a.midX,y:(a.midY+b.midY)/2) : CGPoint(x:(a.midX+b.midX)/2,y:a.midY)
-        let d = v ? CGPoint(x:b.midX,y:c.y) : CGPoint(x:c.x,y:b.midY)
-        if scene.layout == .fish && p == 0 {
-            path.move(to:CGPoint(x:b.midX-min(75,b.width*0.6),y:a.midY)); path.addLine(to:end)
-        } else {
-            path.move(to:start)
-            if node.path == "直线" || scene.layout == .fish { path.addLine(to:end) }
-            else if node.path == "折线" || scene.layout == .org { path.addLine(to:c); path.addLine(to:d); path.addLine(to:end) }
-            else { path.addCurve(to:end,control1:c,control2:d) }
+        wire.configure(edge)
+    }
+    func refreshWires(_ moved:Set<Int>) {
+        for id in order {
+            guard let k = art[id]?.key,moved.contains(k.a) || moved.contains(k.b) else { continue }
+            let wire = WireArt(scene,k)
+            art[id] = wire; displayWire(wire)
         }
-        edge.lineWidth = p == 0 ? 3 : 1.7
-        edge.strokeColor = Palette.color(node.line ?? scene.tint(i)).cgColor
-        if duration > 0 { animate(edge,"path",edge.presentation()?.path ?? edge.path,path,duration) }
-        edge.path = path
     }
     func docRect(_ r:CGRect) -> CGRect { world.convert(r,to:layer) }
     func selection() {
@@ -335,12 +341,13 @@ private final class MindCanvasView:NSView {
             field?.board = nil; textScroll?.removeFromSuperview(); textScroll = nil; field = nil; editingID = nil
         }
         lastSelection = id
+        chosen = owner.wireID; linkStart = owner.linking; showHandles(chosen.flatMap { art[$0] })
         guard let i = index.ids[id] else { ring.isHidden = true; grip.isHidden = true; toolbar?.isHidden = true;return }
         if tiles[id] == nil { position(i) }
         let box = scene.boxes[i]
-        ring.isHidden = false; ring.frame = box.insetBy(dx:-2,dy:-2)
+        ring.isHidden = chosen != nil; ring.frame = box.insetBy(dx:-2,dy:-2)
         grip.frame = CGRect(x:box.maxX-5,y:box.minY-5,width:10,height:10)
-        grip.isHidden = owner.editing
+        grip.isHidden = owner.editing || chosen != nil || linkStart != nil
         if owner.editing && field == nil {
             editingID = id
             let sc = NSScrollView()
@@ -403,7 +410,7 @@ private final class MindCanvasView:NSView {
     }
     func placeTools() {
         guard let toolbar,let id = lastSelection,let i = index?.ids[id] else { return }
-        toolbar.isHidden = editingID != nil || drag != nil || sizing != nil
+        toolbar.isHidden = chosen != nil || linkStart != nil || editingID != nil || drag != nil || sizing != nil
         guard !toolbar.isHidden else { return }
         let v = visibleRect,r = docRect(scene.boxes[i])
         guard v.intersects(r) else { toolbar.isHidden = true;return }
@@ -434,7 +441,7 @@ private final class MindCanvasView:NSView {
         return scene.boxes.lastIndex(where:{$0.contains(p)})
     }
     override func mouseMoved(with event:NSEvent) {
-        guard scene != nil,field == nil,drag == nil,owner?.dataOpen == false else { return }
+        guard scene != nil,chosen == nil,linkStart == nil,field == nil,drag == nil,owner?.dataOpen == false else { return }
         let p = pointInMap(event.locationInWindow)
         if !plus.isHidden && plus.frame.insetBy(dx:-5,dy:-5).contains(p) { return }
         quiet {
@@ -445,6 +452,58 @@ private final class MindCanvasView:NSView {
         }
     }
     override func mouseExited(with event:NSEvent) { plus.isHidden = true; hover = nil }
+    var knobSize:CGFloat {
+        let scale = max(0.01,docRect(CGRect(x:0,y:0,width:1,height:1)).width*(enclosingScrollView?.magnification ?? 1))
+        return min(12,max(2,5/scale))
+    }
+    func wireAt(_ p:CGPoint) -> UUID? {
+        let pad = knobSize
+        return order.reversed().first { art[$0]?.hit(p,pad:pad) == true }
+    }
+    func nearHandle(_ wire:WireArt,_ p:CGPoint) -> String? {
+        let limit = knobSize*1.6
+        return ["c","d","m","s","t"].first { key in
+            guard let q = wire.controls[key] else { return false }
+            return hypot(q.x-p.x,q.y-p.y) <= limit
+        }
+    }
+    func showHandles(_ wire:WireArt?) {
+        handles.sublayers?.forEach { $0.removeFromSuperlayer() }
+        handles.path = nil
+        guard let wire else { return }
+        plus.isHidden = true
+        let guide = CAShapeLayer(), lines = CGMutablePath()
+        guide.frame = handles.bounds; guide.strokeColor = NSColor.systemBlue.withAlphaComponent(0.6).cgColor
+        guide.lineWidth = knobSize*0.28; guide.lineDashPattern = [3,3]; guide.fillColor = nil
+        for (a,b) in [("s","c"),("t","d")] {
+            if let x = wire.controls[a],let y = wire.controls[b] { lines.move(to:x); lines.addLine(to:y) }
+        }
+        lines.addPath(wire.path); guide.path = lines; handles.addSublayer(guide)
+        let dots = CGMutablePath(),r = knobSize
+        for p in wire.controls.values { dots.addEllipse(in:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2)) }
+        handles.path = dots; handles.lineWidth = r*0.4
+    }
+    override func rightMouseDown(with event:NSEvent) {
+        guard let owner,scene != nil,!owner.dataOpen else { return }
+        let p = pointInMap(event.locationInWindow)
+        guard let id = wireAt(p) else { super.rightMouseDown(with:event);return }
+        owner.selectWire(id)
+        let menu = NSMenu()
+        for name in ["编辑连线属性","编辑关系文字","恢复自动路径","删除关联线"] {
+            if name == "删除关联线" && art[id]?.key.relation != true { continue }
+            let item = menu.addItem(withTitle:name,action:#selector(wireAction(_:)),keyEquivalent:"")
+            item.target = self; item.representedObject = id
+        }
+        NSMenu.popUpContextMenu(menu,with:event,for:self)
+    }
+    @objc private func wireAction(_ item:NSMenuItem) {
+        guard let owner,let id = item.representedObject as? UUID else { return }
+        switch item.title {
+        case "删除关联线":owner.deleteLink()
+        case "恢复自动路径":owner.resetWire(id)
+        default:owner.selectWire(id,label:item.title == "编辑关系文字")
+        }
+    }
     override func mouseDown(with event:NSEvent) {
         guard let owner,scene != nil,!owner.dataOpen else { return }
         if pending != nil {
@@ -453,6 +512,24 @@ private final class MindCanvasView:NSView {
         if space { pan = event.locationInWindow; panned = true;return }
         let p = pointInMap(event.locationInWindow)
         moved = false; click = nil; startPoint = p
+        if owner.linking != nil {
+            if let i = hit(p) { owner.completeLink(scene.nodes[i].id) }
+            else { owner.linking = nil }
+            return
+        }
+        if let id = chosen,let wire = art[id],let control = nearHandle(wire,p) {
+            if event.clickCount == 2 { owner.resetWire(id) }
+            else { adjusting = (wire,control); draft = nil }
+            return
+        }
+        if hit(p) == nil,let id = wireAt(p) {
+            window?.makeFirstResponder(self)
+            owner.selectWire(id,label:event.clickCount == 2)
+            if event.clickCount == 2 { owner.resetWire(id) }
+            else if let wire = art[id],wire.format.elbow { adjusting = (wire,"m") }
+            return
+        }
+        if owner.wireID != nil { owner.wireID = nil; if hit(p) == nil { return } }
         if !plus.isHidden,plus.frame.contains(p),let hover {
             plus.isHidden = true;owner.finish();owner.selected = hover;owner.add(0);return
         }
@@ -482,12 +559,19 @@ private final class MindCanvasView:NSView {
         }
         guard let owner,scene != nil else { return }
         let p = pointInMap(event.locationInWindow)
+        if let (wire,h) = adjusting {
+            let f = wire.moved(h,to:CGPoint(x:min(960,max(0,p.x)),y:min(540,max(0,p.y))),scene:scene)
+            let next = WireArt(scene,wire.key,override:f)
+            draft = next
+            quiet { displayWire(next); showHandles(next) }
+            return
+        }
         if let r = sizing,let i = index.ids[owner.selected] {
             let w = max(24,min(960,r.width+2*(p.x-startPoint.x)))
             let h = max(16,min(540,r.height-2*(p.y-startPoint.y)))
             quiet {
                 scene.boxes[i] = CGRect(x:max(0,min(960-w,r.midX-w/2)),y:max(0,min(540-h,r.midY-h/2)),width:w,height:h)
-                position(i); ring.frame = scene.boxes[i].insetBy(dx:-2,dy:-2)
+                refreshWires([i]); position(i); ring.frame = scene.boxes[i].insetBy(dx:-2,dy:-2)
                 grip.position = CGPoint(x:scene.boxes[i].maxX,y:scene.boxes[i].minY)
                 toolbar?.isHidden = true
             }
@@ -535,8 +619,8 @@ private final class MindCanvasView:NSView {
             let region = graphVisible
             for j in drag.moving {
                 if tiles[scene.nodes[j].id] != nil || region.intersects(scene.boxes[j]) { position(j) }
-                if let p = scene.parents[j],region.intersects(scene.boxes[j].union(scene.boxes[p])) || paths[scene.nodes[j].id] != nil { connect(j) }
             }
+            refreshWires(drag.skipped)
             ring.frame = scene.boxes[aim ?? drag.root].insetBy(dx:-3,dy:-3)
             ring.borderColor = (aim == nil ? NSColor.systemBlue : NSColor.systemGreen).cgColor
         }
@@ -545,6 +629,14 @@ private final class MindCanvasView:NSView {
         timer?.invalidate();timer = nil;pointer = nil
         defer { drag = nil; destination = nil; sizing = nil; click = nil; pan = nil }
         guard let owner else { return }
+        if adjusting != nil {
+            adjusting = nil
+            if let next = draft {
+                draft = nil
+                owner.update { $0.setWire(next.key.id,next.format) }
+            }
+            return
+        }
         if sizing != nil,let i = index.ids[owner.selected] {
             let size = scene.boxes[i].size
             tiles[owner.selected]?.contents = nil; position(i)

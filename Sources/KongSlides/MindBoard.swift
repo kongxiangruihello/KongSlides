@@ -23,6 +23,10 @@ struct MindBoard:View {
     @State var message = ""
     @State var revision = 0
     @State var noteOpen = false
+    @State var wireID:UUID?
+    @State var linking:UUID?
+    @State var focusLabel = 0
+    @State var wireScope = "当前连线"
     @State var note = ""
 
     init(request:GraphicRequest,page:Slide,images:[UUID:Data],canvas:SlideCanvas,cancel:@escaping ()->Void,apply:@escaping (CourseGraphic)throws->Void) {
@@ -49,13 +53,13 @@ struct MindBoard:View {
         update { action(&$0.nodes[i]) }
     }
     func restore(_ back:Bool) {
-        finish()
+        finish(); wireID = nil; linking = nil
         if back,let old = undo.popLast() { redo.append(tree); tree = old }
         else if !back,let new = redo.popLast() { undo.append(tree); tree = new }
         selected = tree.nodes[0].id; revision += 1
     }
     func edit(_ id:UUID) {
-        finish(); selected = id; input = tree.nodes.first(where:{$0.id == id})?.name ?? ""; editing = true
+        wireID = nil; linking = nil; finish(); selected = id; input = tree.nodes.first(where:{$0.id == id})?.name ?? ""; editing = true
     }
     func finish() {
         guard editing else { return }
@@ -98,6 +102,11 @@ struct MindBoard:View {
     }
     func keys(_ event:NSEvent) -> Bool {
         guard !editing,!noteOpen,!dataOpen else { return false }
+        if wireID != nil || linking != nil {
+            if event.keyCode == 53 { wireID = nil; linking = nil;return true }
+            if event.keyCode == 51 || event.keyCode == 117 { deleteLink();return true }
+            if !event.modifierFlags.contains(.command) || event.keyCode != 6 { return false }
+        }
         let mods = event.modifierFlags.intersection([.command,.shift,.control,.option])
         if mods.contains(.command) {
             switch event.keyCode {
@@ -134,14 +143,19 @@ struct MindBoard:View {
         if source == tree.source { dataOpen = false;return }
         do {
             var fresh = try MindTree(CourseGraphic(kind:.mindMap,title:title,source:source))
-            fresh.layout = tree.layout; fresh.guided = tree.guided; fresh.theme = tree.theme
+            fresh.layout = tree.layout; fresh.guided = tree.guided; fresh.theme = tree.theme; fresh.preset = tree.preset
+            var remap = [UUID:UUID]()
             var pool = Dictionary(grouping:tree.nodes,by:\.name)
             for i in fresh.nodes.indices.reversed() {
                 let n = fresh.nodes[i]
                 if var old = pool[n.name]?.popLast() {
-                    old.id = n.id; old.parent = n.parent
+                    remap[old.id] = n.id; old.id = n.id; old.parent = n.parent
                     fresh.nodes[i] = old
                 }
+            }
+            fresh.relations = tree.relations?.compactMap { r in
+                guard let a = remap[r.from],let b = remap[r.to] else { return nil }
+                return MindRelation(id:r.id,from:a,to:b,format:r.format)
             }
             update { $0 = fresh }; selected = tree.nodes[0].id; dataOpen = false
         } catch { message = error.localizedDescription }
@@ -150,6 +164,13 @@ struct MindBoard:View {
     var body:some View {
         VStack(spacing:0) {
             header.padding(9)
+            if let id = wireID,let f = tree.format(id),!dataOpen {
+                WireBar(owner:self,id:id,format:f,requestFocus:focusLabel).id(id)
+            } else if linking != nil {
+                HStack { Text("请单击另一个节点建立关联，Esc 取消").foregroundStyle(.secondary)
+                    Button("取消关联") { linking = nil }
+                }.padding(5)
+            }
             Divider()
             HStack(spacing:0) {
                 GeometryReader { geo in
@@ -211,7 +232,8 @@ struct MindBoard:View {
             Button("\(Int(zoom*100))%") { zoom = 1 }.help("恢复整页")
             Toggle("放映时逐层展开",isOn:Binding(get:{tree.guided},set:{ v in update { $0.guided = v } }))
             Spacer()
-            Button("数据") { finish(); source = tree.source; dataOpen = true }.disabled(dataOpen)
+            wireMenu
+            Button("数据") { finish(); wireID = nil; linking = nil; source = tree.source; dataOpen = true }.disabled(dataOpen)
             Button("取消",action:cancel)
             Button("应用",action:save).buttonStyle(.borderedProminent)
         }
@@ -235,6 +257,8 @@ struct MindBoard:View {
             Button { style { $0.folded.toggle() } } label:{ Image(systemName:node.folded ? "plus.circle" : "minus.circle") }
                 .disabled(!hasKids).help("展开或折叠")
             Menu {
+                Button("从此节点添加关联线") { startLink() }
+                if node.parent != nil { Button("编辑上级连线") { selectWire(selected) } }
                 Button("复制分支",action:copyBranch)
                 Button("粘贴为子级",action:pasteBranch)
                 Button("恢复节点自动尺寸") { style { $0.customSize = nil } }
@@ -256,9 +280,9 @@ struct MindBoard:View {
                 Menu("形状") {
                     ForEach(["圆角","方形","胶囊"],id:\.self) { v in Button(v) { style { $0.shape = v } } }
                 }
-                colorMenu("连接线颜色") { c in style { $0.line = c } }
+                colorMenu("连接线颜色") { c in style { $0.line = c; $0.wire?.color = c } }
                 Menu("连接线") {
-                    ForEach(["曲线","直线","折线"],id:\.self) { v in Button(v) { style { $0.path = v } } }
+                    ForEach(["曲线","直线","折线"],id:\.self) { v in Button(v) { style { $0.path = v; $0.wire?.kind = v } } }
                 }
                 Divider()
                 Menu("图标") {

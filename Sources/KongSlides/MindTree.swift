@@ -20,6 +20,7 @@ struct MindNodeData: Codable, Equatable, Identifiable {
     var border:String?
     var line:String?
     var shape = "圆角"
+    var wire:WireFormat?
     var path = "曲线"
 }
 
@@ -31,6 +32,8 @@ struct MindTree: Codable, Equatable {
     var layout = Layout.both
     var guided = false
     var theme:MindTheme?
+    var relations:[MindRelation]?
+    var preset:WirePreset?
     init(nodes:[MindNodeData]) { self.nodes = nodes }
     init(_ graphic:CourseGraphic) throws {
         if let tree = graphic.mind, tree.source == graphic.source, tree.valid { self = tree; return }
@@ -41,6 +44,13 @@ struct MindTree: Codable, Equatable {
     var valid:Bool {
         guard !nodes.isEmpty, nodes[0].parent == nil, Set(nodes.map(\.id)).count == nodes.count,
               nodes.allSatisfy({ ($0.contentSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && ($0.customSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && (8...72).contains($0.size) && ($0.point?.x.isFinite ?? true) && ($0.point?.y.isFinite ?? true) }) else { return false }
+        if let relations {
+            var ids = Set(nodes.map(\.id))
+            let endpoints = ids
+            for r in relations {
+                guard endpoints.contains(r.from),endpoints.contains(r.to),r.from != r.to,ids.insert(r.id).inserted else { return false }
+            }
+        }
         return branch(nodes[0].id).count == nodes.count
     }
     var source:String {
@@ -85,6 +95,7 @@ struct MindTree: Codable, Equatable {
         guard let p = nodes.first(where:{$0.id == id})?.parent else { return }
         for i in nodes.indices where nodes[i].parent == id { nodes[i].parent = p }
         nodes.removeAll { $0.id == id }
+        relations?.removeAll { $0.from == id || $0.to == id }
     }
     @discardableResult mutating func move(_ id:UUID,to parent:UUID) -> Bool {
         guard let i = nodes.firstIndex(where:{$0.id == id}),i > 0,nodes.contains(where:{$0.id == parent}),
@@ -114,6 +125,9 @@ struct MindScene {
     let title:String
     let layout:MindTree.Layout
     let theme:MindTheme
+    var relations:[MindRelation] = []
+    var preset:WirePreset?
+    var levels:[Int] = []
     var nodes:[MindNodeData] = []
     var boxes:[CGRect] = []
     var parents:[Int?] = []
@@ -142,6 +156,9 @@ struct MindScene {
             }
             i += 1
         }
+        levels = rows.map(\.level)
+        preset = tree.preset
+        relations = (tree.relations ?? []).filter { seen.contains($0.from) && seen.contains($0.to) }
         let top = title.isEmpty ? 524.0 : 450.0
         if layout == .both || layout == .free {
             boxes = CourseGraphic.mindLayout(rows).map { n in
@@ -227,26 +244,7 @@ struct MindScene {
             cg.setStrokeColor(Palette.color("526B73").cgColor); cg.setLineWidth(4)
             cg.move(to:CGPoint(x:first.midX,y:first.midY)); cg.addLine(to:CGPoint(x:935,y:first.midY)); cg.strokePath()
         }
-        for j in nodes.indices.dropFirst() {
-            guard let p = parents[j] else { continue }
-            let a = boxes[p], b = boxes[j], n = nodes[j]
-            cg.setLineWidth(p == 0 ? 3 : 1.7)
-            cg.setStrokeColor(Palette.color(n.line ?? color(j)).cgColor)
-            let vertical = layout == .down || layout == .org
-            let mx = (a.midX+b.midX)/2, my = (a.midY+b.midY)/2
-            let t = CGPoint(x:b.midX,y:b.midY)
-            cg.move(to:CGPoint(x:a.midX,y:a.midY))
-            if layout == .fish && p == 0 {
-                cg.move(to:CGPoint(x:b.midX-min(75,b.width*0.6),y:a.midY)); cg.addLine(to:t)
-            } else if n.path == "直线" || layout == .fish { cg.addLine(to:t) }
-            else {
-                let c = vertical ? CGPoint(x:a.midX,y:my) : CGPoint(x:mx,y:a.midY)
-                let d = vertical ? CGPoint(x:b.midX,y:my) : CGPoint(x:mx,y:b.midY)
-                if layout == .org || n.path == "折线" { cg.addLine(to:c); cg.addLine(to:d); cg.addLine(to:t) }
-                else { cg.addCurve(to:t,control1:c,control2:d) }
-            }
-            cg.strokePath()
-        }
+        for wire in routedWires() { wire.draw(cg) }
         }
         let indices = only.map { $0..<($0+1) } ?? nodes.indices
         for j in indices {
