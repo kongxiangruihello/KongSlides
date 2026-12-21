@@ -75,7 +75,7 @@ private final class NodeInput:NSTextView {
     }
 }
 
-private final class MindCanvasView:NSView {
+final class MindCanvasView:NSView {
     var owner:MindBoard?
     private var scene:MindScene!
     private var index:MindIndex!
@@ -225,6 +225,7 @@ private final class MindCanvasView:NSView {
             ring.borderColor = NSColor.systemBlue.cgColor
             drag = nil; destination = nil; click = nil
         }
+        let repeatParent = plus.isHidden ? nil : hover
         plus.isHidden = true; hover = nil
         let was = scene
         let previous = index
@@ -263,6 +264,8 @@ private final class MindCanvasView:NSView {
             }
             syncVisible(true,duration:duration,existing:oldArt)
             selection()
+            if let id = repeatParent,let i = index.ids[id],owner.editing,owner.node.parent == id,
+               chosen == nil,linkStart == nil { showPlus(i) }
         }
     }
 
@@ -444,15 +447,22 @@ private final class MindCanvasView:NSView {
         guard scene != nil else { return nil }
         return scene.boxes.lastIndex(where:{$0.contains(p)})
     }
+    static func plusFrame(_ r:CGRect) -> CGRect {
+        CGRect(x:min(939,r.maxX-4),y:r.midY-10,width:20,height:20)
+    }
+    private func showPlus(_ i:Int) {
+        hover = scene.nodes[i].id
+        plus.frame = Self.plusFrame(scene.boxes[i])
+        plus.isHidden = false
+    }
     override func mouseMoved(with event:NSEvent) {
-        guard scene != nil,chosen == nil,linkStart == nil,field == nil,drag == nil,owner?.dataOpen == false else { return }
+        guard scene != nil,chosen == nil,linkStart == nil,drag == nil,owner?.dataOpen == false else { return }
         let p = pointInMap(event.locationInWindow)
         if !plus.isHidden && plus.frame.insetBy(dx:-5,dy:-5).contains(p) { return }
         quiet {
             guard let i = hit(p) else { plus.isHidden = true;hover = nil;return }
-            let r = scene.boxes[i]
-            hover = scene.nodes[i].id
-            plus.isHidden = false; plus.frame = CGRect(x:min(939,r.maxX-4),y:r.midY-10,width:20,height:20)
+            guard scene.nodes[i].id != editingID else { plus.isHidden = true; hover = nil; return }
+            showPlus(i)
         }
     }
     override func mouseExited(with event:NSEvent) { plus.isHidden = true; hover = nil }
@@ -510,6 +520,14 @@ private final class MindCanvasView:NSView {
     }
     override func mouseDown(with event:NSEvent) {
         guard let owner,scene != nil,!owner.dataOpen else { return }
+        // The button overlays the first outgoing edge. Resolve it against the
+        // visible frame and stable parent ID before wire picking or relayout.
+        if !space,owner.linking == nil,owner.wireID == nil,!plus.isHidden,
+           let parent = hover,plus.frame.contains(pointInMap(event.locationInWindow)) {
+            moved = false; click = nil
+            owner.add(0,under:parent)
+            return
+        }
         if pending != nil {
             generation += 1; pending?.cancel(); pending = nil; install(MindScene(owner.tree,title:owner.title))
         }
@@ -535,9 +553,6 @@ private final class MindCanvasView:NSView {
             return
         }
         if owner.wireID != nil { owner.wireID = nil; if hit(p) == nil { return } }
-        if !plus.isHidden,plus.frame.contains(p),let hover {
-            plus.isHidden = true;owner.finish();owner.selected = hover;owner.add(0);return
-        }
         plus.isHidden = true
         if !grip.isHidden,grip.frame.insetBy(dx:-3,dy:-3).contains(p),let i = index.ids[owner.selected] {
             if event.clickCount == 2 { owner.style { $0.customSize = nil };return }

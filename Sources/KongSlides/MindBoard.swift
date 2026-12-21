@@ -71,10 +71,12 @@ struct MindBoard:View {
         }
         editing = false
     }
-    func add(_ mode:Int) {
+    func add(_ mode:Int,under parent:UUID? = nil) {
+        let target = parent ?? selected
+        guard tree.nodes.contains(where:{$0.id == target}) else { return }
         finish()
         var new:UUID?
-        update { new = $0.add(selected,mode:mode) }
+        update { new = $0.add(target,mode:mode) }
         if let new { selected = new; input = ""; editing = true }
     }
     func remove() {
