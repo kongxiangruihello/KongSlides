@@ -74,8 +74,15 @@ enum NativeReader {
                 }
                 pos = last+1
                 guard last-first >= 4096 else { continue }
-                // Restrict candidates to the base64 alphabet at the start.
-                // Non-media matches are detected by the consumption check below.
+                // NativeWriter emits dictionary entries as "uuid","base64".
+                // Match only those and known embedded Data fields, so long notes
+                // or pasted text never force a second decode of the whole file.
+                let prefix = UnsafeRawBufferPointer(rebasing:raw[max(0,first-40)..<first])
+                let imageEntry = prefix.count == 40 && prefix[0] == 34 && prefix[37] == 34 &&
+                    prefix[38] == 44 && prefix[9] == 45 && prefix[14] == 45 && prefix[19] == 45 && prefix[24] == 45
+                guard imageEntry || ["\"bytes\":\"","\"vectorPDF\":\"","\"picture\":\""].contains(where:{
+                    prefix.suffix($0.utf8.count).elementsEqual($0.utf8)
+                }) else { continue }
                 let c = raw[first]
                 guard (65...90).contains(c) || (97...122).contains(c) || (48...57).contains(c) ||
                         c == 43 || c == 47 || c == 92 else { continue }
@@ -204,7 +211,7 @@ enum NativeReader {
         let queue = Queue<T>(n)
         let limit = min(n,6,max(1,ProcessInfo.processInfo.activeProcessorCount-1))
         try Task.checkCancellation()
-        do {
+        return try withExtendedLifetime(queue) {
             DispatchQueue.concurrentPerform(iterations:limit) { _ in
                 while let i = queue.claim() {
                     do { try autoreleasepool { queue.put(try work(i),i) } }

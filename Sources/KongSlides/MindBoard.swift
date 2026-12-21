@@ -273,43 +273,7 @@ struct MindBoard:View {
     func floating(_ hasKids:Bool) -> some View {
         ScholarTools(isRoot:node.parent == nil,hasKids:hasKids,folded:node.folded,
                      edit:{ edit(selected) },add:{ add($0) },
-                     fold:{ style { $0.folded.toggle() } },remove:remove) {
-                Button("选中全部直接子级",action:selectChildren).disabled(!hasKids)
-                Button("从此节点添加关联线") { startLink() }
-                if node.parent != nil { Button("编辑上级连线") { selectWire(selected) } }
-                Button("复制分支",action:copyBranch)
-                Button("粘贴为子级",action:pasteBranch)
-                Button("恢复节点自动尺寸") { style { $0.customSize = nil } }
-                Button("取消手动定位") { style { $0.point = nil } }
-                Divider()
-                Menu("字体") {
-                    ForEach(["","Songti SC","PingFang SC","Kaiti SC","Helvetica"],id:\.self) { f in
-                        Button(f.isEmpty ? "系统字体" : f) { style { $0.font = f } }
-                    }
-                }
-                Menu("字号") {
-                    ForEach([12,16,20,24,28,32,40,48],id:\.self) { size in Button("\(size)") { style { $0.size = Double(size) } } }
-                }
-                Button(node.bold ? "取消加粗" : "加粗") { style { $0.bold.toggle() } }
-                colorMenu("背景") { c in style { $0.fill = c } }
-                colorMenu("文字") { c in style { $0.ink = c } }
-                colorMenu("边框") { c in style { $0.border = c } }
-                Button("移除边框") { style { $0.border = nil } }
-                Menu("形状") {
-                    ForEach(["圆角","方形","胶囊"],id:\.self) { v in Button(v) { style { $0.shape = v } } }
-                }
-                colorMenu("连接线颜色") { c in style { $0.line = c; $0.wire?.color = c } }
-                Menu("连接线") {
-                    ForEach(WireFormat.kinds,id:\.self) { v in Button(v) { style { $0.path = v; $0.wire?.kind = v } } }
-                }
-                Divider()
-                Menu("图标") {
-                    ForEach(["★","✓","?","!","①","②","③","◆",""],id:\.self) { v in Button(v.isEmpty ? "清除" : v) { style { $0.symbol = v } } }
-                }
-                Button("插入图片…",action:picture)
-                if node.picture != nil { Button("删除图片") { style { $0.picture = nil } } }
-                Button("备注…") { note = node.note; noteOpen = true }
-        }
+                     fold:{ style { $0.folded.toggle() } },remove:remove) { nodeMenu(hasKids) }
         .popover(isPresented:$noteOpen) {
             VStack {
                 Text("节点备注 · 仅编辑时可见")

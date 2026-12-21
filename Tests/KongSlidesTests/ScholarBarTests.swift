@@ -24,7 +24,7 @@ final class ScholarBarTests:XCTestCase {
         _ = NSApplication.shared
         for dark in [false,true] {
             let view = ScholarTools(isRoot:false,hasKids:true,folded:dark,edit:{},add:{_ in},fold:{},remove:{}) {
-                Button("选中全部直接子级") {}
+                NSMenu()
             }.environment(\.colorScheme,dark ? .dark : .light)
             let host = NSHostingView(rootView:view)
             host.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)

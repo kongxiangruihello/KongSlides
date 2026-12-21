@@ -61,8 +61,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_1304:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 1.3.4')
+  publish_1305:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release KongSlides 1.3.5')
     needs: windows_pptx
     permissions:
       contents: write
@@ -80,19 +80,19 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.3.4" and p["CFBundleVersion"]=="64" and "NSMicrophoneUsageDescription" not in p'
-          mv KongSlides-macOS-preview.zip KongSlides-1.3.4-macOS-preview.zip
-          if gh release view v1.3.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.3.5" and p["CFBundleVersion"]=="65" and "NSMicrophoneUsageDescription" not in p'
+          mv KongSlides-macOS-preview.zip KongSlides-1.3.5-macOS-preview.zip
+          if gh release view v1.3.5 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v1.3.4 KongSlides-1.3.4-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.3.4' --notes '重新设计思维导图节点悬浮工具栏，使用宋体标签、墨青主按钮和细金分隔线，支持深色模式与窄窗口。Apple 芯片，macOS 15 及以上。[浅色预览](https://github.com/kongxiangruihello/KongSlides/releases/download/v1.3.4/Study-Toolbar-Light.png) · [深色预览](https://github.com/kongxiangruihello/KongSlides/releases/download/v1.3.4/Study-Toolbar-Dark.png)'
+            gh release create v1.3.5 KongSlides-1.3.5-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.3.5' --notes '优化大型原生课件打开速度，分批解析页面，并行解码媒体。修复思维导图样式二级菜单，增加当前选项标记。Apple 芯片，macOS 15 及以上。'
           fi
-          gh release view v1.3.4 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v1.3.4 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.3.4-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
-          local_hash=$(sha256sum KongSlides-1.3.4-macOS-preview.zip | cut -d ' ' -f1)
+          gh release view v1.3.5 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v1.3.5 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.3.5-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
+          local_hash=$(sha256sum KongSlides-1.3.5-macOS-preview.zip | cut -d ' ' -f1)
           for delay in 0 5 10 20 30 45; do
             sleep "$delay"
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.3.4" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.3.4/KongSlides-1.3.4-macOS-preview.zip"))'; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.3.5" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.3.5/KongSlides-1.3.5-macOS-preview.zip"))'; then
               echo "Verified app update URL and SHA-256: $local_hash"
               exit 0
             fi

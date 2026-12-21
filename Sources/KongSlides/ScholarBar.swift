@@ -86,7 +86,7 @@ private struct BranchMark:View {
     }
 }
 
-struct ScholarTools<Options:View>:View {
+struct ScholarTools:View {
     let isRoot:Bool
     let hasKids:Bool
     let folded:Bool
@@ -94,7 +94,7 @@ struct ScholarTools<Options:View>:View {
     let add:(Int)->Void
     let fold:()->Void
     let remove:()->Void
-    @ViewBuilder let options:()->Options
+    let options:()->NSMenu
     @State private var overMenu = false
     var body:some View {
         HStack(spacing:2) {
@@ -118,12 +118,12 @@ struct ScholarTools<Options:View>:View {
                 Image(systemName:folded ? "plus.circle" : "minus.circle").font(.system(size:15,weight:.medium)).frame(width:32,height:32)
             }.disabled(!hasKids).help(folded ? "展开分支（空格）" : "折叠分支（空格）")
                 .accessibilityLabel(folded ? "展开分支" : "折叠分支")
-            Menu { options() } label:{
+            ZStack {
                 HStack(spacing:4) {
                     Image(systemName:"paintbrush").font(.system(size:13))
                     Text("样式").font(ScholarBar.script)
                 }.foregroundStyle(ScholarBar.ink)
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+            }
                 .frame(width:70,height:32).tint(ScholarBar.ink)
                 .overlay(alignment:.trailing) {
                     Image(systemName:"chevron.down").font(.system(size:9,weight:.bold))
@@ -131,6 +131,7 @@ struct ScholarTools<Options:View>:View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .background(ScholarBar.ink.opacity(overMenu ? 0.09 : 0),in:RoundedRectangle(cornerRadius:8))
+                .overlay { StyleMenuTrigger(build:options) }
                 .onHover { overMenu = $0 }.help("样式、图片、备注与分支")
             BookRule()
             Button(action:remove) {
