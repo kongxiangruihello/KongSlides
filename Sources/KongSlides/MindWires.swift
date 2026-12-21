@@ -19,6 +19,9 @@ enum WirePreset:String,Codable,CaseIterable {
 }
 
 struct WireFormat:Codable,Equatable {
+    static let kinds = ["曲线","贝塞尔","直线","折线","圆角折线","渐细分支","弧线","反向弧线","S 形曲线","斜折线"]
+    static let patterns = ["实线","虚线","点线","长虚线","点划线","双点划线"]
+    static let tips = ["无","圆点","箭头","菱形","方块"]
     var kind = "曲线"
     var color:String?
     var width:Double?
@@ -152,6 +155,9 @@ struct WireArt {
     var detour = false
     var tapered:Bool { format.kind == "渐细分支" && format.dash == "实线" }
     var pattern:[CGFloat] {
+        if format.dash == "长虚线" { return [weight*2+12,weight+5] }
+        if format.dash == "点划线" { return [weight+8,weight+3,0.1,weight+3] }
+        if format.dash == "双点划线" { return [weight+8,weight+3,0.1,weight+3,0.1,weight+3] }
         if format.dash == "点线" { return [0.1,weight+3] }
         if format.dash == "虚线" { return [weight+5,weight+4] }
         return []
@@ -185,7 +191,13 @@ struct WireArt {
         let diff = t.minus(s),bend = CGFloat(max(0,min(1,f.curve)))
         let offset = vertical ? CGPoint(x:0,y:diff.y*bend) : CGPoint(x:diff.x*bend,y:0)
         let bow = (f.kind == "贝塞尔" || k.relation) ? diff.normal.unit.times(min(65,diff.length*0.24)*bend*2) : .zero
-        let c0 = s.plus(offset).plus(bow), d0 = t.minus(offset).plus(bow)
+        var c0 = s.plus(offset).plus(bow), d0 = t.minus(offset).plus(bow)
+        if ["弧线","反向弧线","S 形曲线"].contains(f.kind) {
+            let amplitude = min(96,diff.length*0.65)*bend
+            let normal = diff.normal.unit.times(f.kind == "反向弧线" ? -amplitude : amplitude)
+            c0 = s.mix(t,1.0/3).plus(normal)
+            d0 = s.mix(t,2.0/3).plus(f.kind == "S 形曲线" ? normal.times(-1) : normal)
+        }
         let c = c0.plus(f.pins["c"] ?? .zero),d = d0.plus(f.pins["d"] ?? .zero)
         let mid = s.mix(t,0.5)
         anchors = ["c":c0,"d":d0,"m":mid]
@@ -195,6 +207,11 @@ struct WireArt {
             let y = vertical ? CGPoint(x:t.x,y:m.y) : CGPoint(x:m.x,y:t.y)
             controls["m"] = x.mix(y,0.5)
             points = [s,x,y,t]
+        } else if f.kind == "斜折线" {
+            let base = mid.plus(diff.normal.unit.times(min(72,diff.length*0.45)*bend))
+            let tip = base.plus(f.pins["m"] ?? .zero)
+            anchors["m"] = base; controls["m"] = tip
+            points = [s,tip,t]
         } else if f.kind == "直线" {
             points = [s,t]
         } else {
@@ -209,7 +226,7 @@ struct WireArt {
             route(scene,previous,grid)
         }
         path.move(to:points[0])
-        if !detour && !f.elbow && f.kind != "直线" { path.addCurve(to:t,control1:c,control2:d) }
+        if !detour && !f.elbow && f.kind != "直线" && f.kind != "斜折线" { path.addCurve(to:t,control1:c,control2:d) }
         else {
             let radius = f.kind == "圆角折线" ? min(40,max(0,f.radius)) : (detour && !f.elbow ? 7.0 : 0)
             for j in points.indices.dropFirst().dropLast() {
@@ -277,7 +294,12 @@ struct WireArt {
             guard type != "无",let q = seq.first(where:{$0.minus(p).length > 0.01}) else { continue }
             let dir = q.minus(p).unit
             let size = min(max(6,weight*2.6),max(3,seq.last!.minus(p).length*0.38))
-            if type == "圆点" {
+            if type == "菱形" || type == "方块" {
+                let half = dir.times(size*0.5),v = half.normal,center = p.plus(half)
+                let corners = type == "菱形" ? [p,center.plus(v),center.plus(half),center.minus(v)] :
+                    [p.plus(v),center.plus(half).plus(v),center.plus(half).minus(v),p.minus(v)]
+                ornaments.addLines(between:corners); ornaments.closeSubpath()
+            } else if type == "圆点" {
                 let radius = size*0.42, center = p.plus(dir.times(radius))
                 ornaments.addEllipse(in:CGRect(x:center.x-radius,y:center.y-radius,width:2*radius,height:2*radius))
             } else {

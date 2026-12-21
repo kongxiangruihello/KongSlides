@@ -78,9 +78,13 @@ struct BranchDrag {
     let skipped:Set<Int>
     let hull:CGRect
     let originBox:CGRect
-    init(_ i:Int,_ p:CGPoint,_ scene:MindScene,_ index:MindIndex) {
+    init(_ i:Int,_ p:CGPoint,_ scene:MindScene,_ index:MindIndex,also:Set<UUID> = []) {
         root = i; start = p; originBox = scene.boxes[i]
-        moving = index.subtree(i)
+        var members = Set(index.subtree(i))
+        for id in also {
+            if let j = index.ids[id],!members.contains(j) { members.formUnion(index.subtree(j)) }
+        }
+        moving = members.sorted()
         skipped = Set(moving)
         hull = moving.reduce(CGRect.null) { $0.union(scene.boxes[$1]) }
     }

@@ -12,6 +12,7 @@ struct MindBoard:View {
     let object:SlideObject
     @State var tree:MindTree
     @State var selected:UUID
+    @State var multi:Set<UUID> = []
     @State var title:String
     @State var editing = false
     @State var input = ""
@@ -54,12 +55,14 @@ struct MindBoard:View {
         update { action(&$0.nodes[i]) }
     }
     func restore(_ back:Bool) {
+        multi = []
         finish(); wireID = nil; linking = nil
         if back,let old = undo.popLast() { redo.append(tree); tree = old }
         else if !back,let new = redo.popLast() { undo.append(tree); tree = new }
         selected = tree.nodes[0].id; revision += 1
     }
     func edit(_ id:UUID) {
+        multi = []
         wireID = nil; linking = nil; finish(); selected = id; input = tree.nodes.first(where:{$0.id == id})?.name ?? ""; editing = true
     }
     func finish() {
@@ -72,6 +75,7 @@ struct MindBoard:View {
         editing = false
     }
     func add(_ mode:Int,under parent:UUID? = nil) {
+        multi = []
         let target = parent ?? selected
         guard tree.nodes.contains(where:{$0.id == target}) else { return }
         finish()
@@ -80,6 +84,7 @@ struct MindBoard:View {
         if let new { selected = new; input = ""; editing = true }
     }
     func remove() {
+        if !multi.isEmpty { deleteGroup(); return }
         finish()
         guard let parent = node.parent else { return }
         update { $0.remove(selected) }; selected = parent
@@ -109,6 +114,14 @@ struct MindBoard:View {
             if event.keyCode == 53 { wireID = nil; linking = nil;return true }
             if event.keyCode == 51 || event.keyCode == 117 { deleteLink();return true }
             if !event.modifierFlags.contains(.command) || event.keyCode != 6 { return false }
+        }
+        if !multi.isEmpty {
+            switch event.keyCode {
+            case 53: multi = []; return true
+            case 51,117: deleteGroup(); return true
+            case 6: break
+            default: return false
+            }
         }
         let mods = event.modifierFlags.intersection([.command,.shift,.control,.option])
         if mods.contains(.command) {
@@ -174,7 +187,8 @@ struct MindBoard:View {
                         .disabled(dataOpen)
                 }.background(Color(nsColor:.underPageBackgroundColor))
                 .overlay(alignment:wireBarBottom ? .bottom : .top) {
-                    if let id = wireID,let f = tree.format(id),!dataOpen {
+                    if !multi.isEmpty { groupTools.padding(6) }
+                    else if let id = wireID,let f = tree.format(id),!dataOpen {
                         WireBar(owner:self,id:id,format:f,requestFocus:focusLabel).id(id)
                             .padding(6).shadow(radius:2)
                     } else if linking != nil {
@@ -200,7 +214,7 @@ struct MindBoard:View {
             HStack {
                 if wireID != nil { Text("拖动蓝色控制点调整路径 · 双击连线还原路径 · 右键编辑关系文字 · Esc 退出") }
                 else if message.isEmpty {
-                    Text("双击改名或新建 · Tab 子级 · 回车同级 · 轻按空格折叠 · 按住空格拖动画布 · 捏合缩放")
+                    Text("空白处拖框多选 · ⇧ 或 ⌘ 点选 · 双击改名 · Tab 子级 · 回车同级 · 空格拖动画布")
                 } else { Text(message).foregroundStyle(.red) }
                 Spacer()
                 Text("\(tree.nodes.count) 个节点")
@@ -240,13 +254,14 @@ struct MindBoard:View {
             Toggle("放映时逐层展开",isOn:Binding(get:{tree.guided},set:{ v in update { $0.guided = v } }))
             Spacer()
             wireMenu
-            Button("数据") { finish(); wireID = nil; linking = nil; source = tree.source; dataOpen = true }.disabled(dataOpen)
+            Button("数据") { multi = []; finish(); wireID = nil; linking = nil; source = tree.source; dataOpen = true }.disabled(dataOpen)
             Button("取消",action:cancel)
             Button("应用",action:save).buttonStyle(.borderedProminent)
         }
     }
 
     func create(at point:CGPoint) {
+        multi = []
         finish()
         var id:UUID?
         update { map in
@@ -264,6 +279,7 @@ struct MindBoard:View {
             Button { style { $0.folded.toggle() } } label:{ Image(systemName:node.folded ? "plus.circle" : "minus.circle") }
                 .disabled(!hasKids).help("展开或折叠")
             Menu {
+                Button("选中全部直接子级",action:selectChildren).disabled(!hasKids)
                 Button("从此节点添加关联线") { startLink() }
                 if node.parent != nil { Button("编辑上级连线") { selectWire(selected) } }
                 Button("复制分支",action:copyBranch)
@@ -289,7 +305,7 @@ struct MindBoard:View {
                 }
                 colorMenu("连接线颜色") { c in style { $0.line = c; $0.wire?.color = c } }
                 Menu("连接线") {
-                    ForEach(["曲线","直线","折线"],id:\.self) { v in Button(v) { style { $0.path = v; $0.wire?.kind = v } } }
+                    ForEach(WireFormat.kinds,id:\.self) { v in Button(v) { style { $0.path = v; $0.wire?.kind = v } } }
                 }
                 Divider()
                 Menu("图标") {
@@ -331,5 +347,59 @@ enum MindResize {
         let sign:CGFloat = fromTop ? -1 : 1
         return CGSize(width:min(roomX,max(150,start.width+sign*delta.width)),
                       height:min(roomY,max(58,start.height+sign*delta.height)))
+    }
+}
+
+extension MindBoard {
+    func chooseNodes(_ ids:Set<UUID>,primary:UUID? = nil) {
+        finish(); wireID = nil; linking = nil
+        let children = ids.subtracting([tree.nodes[0].id])
+        if let primary,children.contains(primary) { selected = primary }
+        else if !children.contains(selected),let first = tree.nodes.first(where:{children.contains($0.id)}) { selected = first.id }
+        multi = children.count > 1 ? children : []
+    }
+    func selectChildren() {
+        if node.folded { style { $0.folded = false } }
+        chooseNodes(Set(tree.nodes.filter { $0.parent == selected }.map(\.id)))
+    }
+    func groupStyle(_ transform:(inout MindNodeData)->Void) {
+        let ids = multi
+        update { t in
+            for i in t.nodes.indices where ids.contains(t.nodes[i].id) { transform(&t.nodes[i]) }
+        }
+    }
+    func groupWire(_ transform:(inout WireFormat)->Void) {
+        let ids = multi
+        update { t in
+            for id in ids {
+                guard var f = t.format(id) else { continue }
+                transform(&f); t.setWire(id,f)
+            }
+        }
+    }
+    func deleteGroup() {
+        let ids = multi
+        update { t in for id in ids { t.remove(id) } }
+        selected = tree.nodes[0].id; multi = []
+    }
+    var groupTools:some View {
+        HStack(spacing:10) {
+            Text("已选 \(multi.count) 个节点").fontWeight(.medium)
+            colorMenu("背景") { c in groupStyle { $0.fill = c } }
+            colorMenu("文字") { c in groupStyle { $0.ink = c } }
+            Menu("形状") {
+                ForEach(["圆角","方形","胶囊"],id:\.self) { v in Button(v) { groupStyle { $0.shape = v } } }
+            }
+            Menu("连线") {
+                ForEach(WireFormat.kinds,id:\.self) { v in Button(v) { groupWire { $0.kind = v } } }
+                Divider()
+                Menu("线型") {
+                    ForEach(WireFormat.patterns,id:\.self) { v in Button(v) { groupWire { $0.dash = v } } }
+                }
+                colorMenu("颜色") { c in groupWire { $0.color = c } }
+            }
+            Button(action:deleteGroup) { Image(systemName:"trash") }.help("删除所选节点，保留未选中的下级")
+            Button { multi = [] } label:{ Image(systemName:"xmark") }.help("退出多选")
+        }.controlSize(.small).padding(9).background(.regularMaterial,in:RoundedRectangle(cornerRadius:10))
     }
 }

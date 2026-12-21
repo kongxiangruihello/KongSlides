@@ -3,11 +3,11 @@ import AppKit
 
 extension MindBoard {
     func selectWire(_ id:UUID,label:Bool = false) {
-        finish(); linking = nil; wireID = id; wireScope = "当前连线"
+        finish(); multi = []; linking = nil; wireID = id; wireScope = "当前连线"
         focusLabel = label ? focusLabel+1 : 0
     }
     func startLink() {
-        finish(); wireID = nil; linking = selected
+        finish(); multi = []; wireID = nil; linking = selected
     }
     func completeLink(_ target:UUID) {
         guard let from = linking,from != target else { return }
@@ -93,10 +93,10 @@ struct WireBar:View {
     }
     var properties:some View {
         VStack(spacing:12) {
-            choices("线型",\.dash,["实线","虚线","点线"])
+            choices("线型",\.dash,WireFormat.patterns)
             HStack {
-                choices("起点",\.start,["无","圆点","箭头"])
-                choices("终点",\.end,["无","圆点","箭头"])
+                choices("起点",\.start,WireFormat.tips)
+                choices("终点",\.end,WireFormat.tips)
             }
             slider("粗细",weight,0.5...12,0.5," 磅") { $0.width = $1 }
             slider("透明度",((1-format.alpha)*100).rounded(),0...100,1,"%") { $0.alpha = 1-$1/100 }
@@ -115,7 +115,7 @@ struct WireBar:View {
             Picker("范围",selection:owner.$wireScope) {
                 ForEach(isLink ? ["当前连线","全部"] : ["当前连线","当前分支","同级","全部"],id:\.self) { Text($0).tag($0) }
             }.labelsHidden().frame(width:100).help("先选范围，再修改样式")
-            choices("路径",\.kind,["曲线","贝塞尔","直线","折线","圆角折线","渐细分支"]).labelsHidden().frame(width:108)
+            choices("路径",\.kind,WireFormat.kinds).labelsHidden().frame(width:108)
             ColorPicker("颜色",selection:ink,supportsOpacity:false).labelsHidden()
             Button("线型与端点") { details.toggle() }.popover(isPresented:$details) { properties }
             TextField("关系文字",text:binding(\.label)).focused($typing).frame(minWidth:86,maxWidth:200)
