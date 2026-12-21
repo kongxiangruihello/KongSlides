@@ -41,7 +41,10 @@ final class ScholarBarTests:XCTestCase {
             host.cacheDisplay(in:host.bounds,to:bitmap)
             let png = try XCTUnwrap(bitmap.representation(using:.png,properties:[:]))
             XCTAssertGreaterThan(png.count,1000)
-            print("BARTMP\(dark) " + png.base64EncodedString())
+            if let folder = ProcessInfo.processInfo.environment["STUDY_PREVIEW_DIR"] {
+                let name = dark ? "Study-Toolbar-Dark.png" : "Study-Toolbar-Light.png"
+                try png.write(to:URL(fileURLWithPath:folder).appendingPathComponent(name))
+            }
         }
     }
 }

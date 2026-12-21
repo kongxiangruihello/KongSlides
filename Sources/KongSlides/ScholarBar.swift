@@ -122,10 +122,14 @@ struct ScholarTools<Options:View>:View {
                 HStack(spacing:4) {
                     Image(systemName:"paintbrush").font(.system(size:13))
                     Text("样式").font(ScholarBar.script)
-                    Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
                 }.foregroundStyle(ScholarBar.ink)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden)
                 .frame(width:70,height:32).tint(ScholarBar.ink)
+                .overlay(alignment:.trailing) {
+                    Image(systemName:"chevron.down").font(.system(size:9,weight:.bold))
+                        .foregroundStyle(ScholarBar.ink).padding(.trailing,3)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
                 .background(ScholarBar.ink.opacity(overMenu ? 0.09 : 0),in:RoundedRectangle(cornerRadius:8))
                 .onHover { overMenu = $0 }.help("样式、图片、备注与分支")
             BookRule()
