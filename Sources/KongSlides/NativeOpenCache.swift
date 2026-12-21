@@ -112,7 +112,13 @@ enum NativeOpenCache {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) else { return }
         let entries = files.compactMap { url -> (URL,Identity)? in
-            guard url.pathExtension != "part",let stamp = Identity(url) else { return nil }
+            guard let stamp = Identity(url) else { return nil }
+            if url.pathExtension == "part" {
+                if stamp.time < Int(Date().timeIntervalSince1970)-86400,Identity(url) == stamp {
+                    try? fm.removeItem(at:url)
+                }
+                return nil
+            }
             return (url,stamp)
         }.sorted { $0.1.time > $1.1.time }
         var used:Int64 = 0

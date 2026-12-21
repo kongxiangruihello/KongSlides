@@ -105,6 +105,9 @@ enum NativeBlocks {
             return Loaded(items:items,block:prior,hit:true)
         }
         try Task.checkCancellation()
+        let estimate = range.reduce(0) { $0 + spans[$1].count/4*3 }
+        if let free = try? NativeOpenCache.folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           free < 512*mb + estimate { throw CocoaError(.fileWriteOutOfSpace) }
         let temp = NativeOpenCache.folder.appendingPathComponent(UUID().uuidString+".part")
         let fm = FileManager.default
         guard fm.createFile(atPath:temp.path,contents:nil,attributes:[.posixPermissions:0o600]) else { throw CocoaError(.fileWriteUnknown) }
