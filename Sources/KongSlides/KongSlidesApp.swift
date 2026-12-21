@@ -103,6 +103,7 @@ struct EditorView: View {
     @State private var teachingSheet: TeachingSheet?
     @State private var canvasSheet = false
     @State private var effectsSheet = false
+    @State private var cropTarget:SlideObject?
     @State private var inlineGraphic: GraphicRequest?
     @State private var liveGraphic: GraphicCanvasDraft?
     @State private var graphicRequest: GraphicRequest?
@@ -186,8 +187,14 @@ struct EditorView: View {
 
     private var editorSurface: some View {
         VStack(spacing: 0) {
-            controls.disabled(inlineGraphic != nil)
+            controls.disabled(inlineGraphic != nil || cropTarget != nil)
             Divider()
+            HStack(spacing:0) {
+                if let selection, slide.objects[selection].canDragCrop,selectedObjects.count == 1 {
+                    Button { startCrop(slide.objects[selection]) } label: { Label("裁剪",systemImage:"crop") }
+                        .help("拖动裁剪框调整图片范围").padding(.leading,12)
+                        .accessibilityIdentifier("crop-page-picture")
+                }
             EditorFormattingToolbar(
                 object: formattingObject,
                 ranges: formattingObject.map { object in
@@ -198,7 +205,8 @@ struct EditorView: View {
                 editingText: editingID != nil,
                 paintReady: styleBrush != nil,
                 paint: useStyleBrush
-            ).disabled(inlineGraphic != nil)
+            )
+            }.disabled(inlineGraphic != nil || cropTarget != nil)
             if importing || session.opening {
                 let progress = session.opening ? session.progress : importProgress
                 HStack {
@@ -228,7 +236,9 @@ struct EditorView: View {
                 }
                 Divider()
             }
-            if let request = inlineGraphic {
+            if let target = cropTarget {
+                cropWorkspace(target)
+            } else if let request = inlineGraphic {
                 graphicWorkspace(request)
             } else { editorPanels }
             Divider()
@@ -519,6 +529,29 @@ struct EditorView: View {
             Button("好", role: .cancel) { linkedError = nil; session.error = nil }
         } message: { Text(linkedError ?? session.error ?? "") }
 
+    }
+
+    private func startCrop(_ object:SlideObject) {
+        guard object.canDragCrop, !importing, !session.opening, !session.saving,
+              let id = object.imageID, deck.images[id] != nil else { return }
+        previewPlayback.stop()
+        chooseObject(object.id,extend:false)
+        editingID = nil
+        cropTarget = object
+    }
+
+    private func cropWorkspace(_ target:SlideObject) -> some View {
+        PictureCropWorkspace(object:target,slide:slide,images:deck.images,canvas:deck.pageCanvas,
+                             hidden:hiddenObjects,cache:imageCache,cancel:{ cropTarget = nil }) { result in
+            cropTarget = nil
+            guard let i = slide.objects.firstIndex(where:{$0.id == target.id}),slide.objects[i] == target else {
+                linkedError = "图片已变动，本次裁剪未应用。"
+                return
+            }
+            if result != target { document.deck.slides[index].objects[i] = result }
+        }
+        .id(target.id)
+        .onChange(of:slide.id) { _,_ in cropTarget = nil }
     }
 
     private func closeGraphic() {
@@ -1362,6 +1395,7 @@ struct EditorView: View {
                                   editingID = object.id
                               }
                               if object.kind == .table { editTable = object }
+                              if object.canDragCrop && !object.canEditGraphic { startCrop(object) }
                               if object.canEditGraphic {
                                   previewPlayback.stop()
                                   let request = GraphicRequest(page:slide.id,target:object.id,original:object.graphicData)
@@ -1376,7 +1410,10 @@ struct EditorView: View {
                               moveObjects(dragged: object.id, by: CGSize(width: offset.width / scale, height: offset.height / scale))
                           })
                 .frame(width: width, height: height)
-                .contextMenu { pictureSaveOptions(object) }
+                .contextMenu {
+                    if object.canDragCrop { Button("裁剪图片…") { startCrop(object) } }
+                    pictureSaveOptions(object)
+                }
                 .overlay(alignment: .topTrailing) { if objectID == object.id { overflowIndicator(object) } }
                 .position(x: object.x * scale + width / 2, y: object.y * scale + height / 2)
         }
@@ -1599,6 +1636,7 @@ struct EditorView: View {
                         .background(objectID == object.id ? Color.accentColor.opacity(0.12) : .clear,
                                     in: .rect(cornerRadius: 4))
                         .contextMenu {
+                            if object.canDragCrop { Button("裁剪图片…") { startCrop(object) } }
                             pictureSaveOptions(object)
                             Button("重命名对象…") { objectName = object.objectName ?? ""; renameTarget = object }
                             Button(hiddenObjects.contains(object.id) ? "显示对象" : "临时隐藏对象") {
@@ -1748,6 +1786,7 @@ struct EditorView: View {
     private func cropControls(_ object: SlideObject) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Menu("图片裁剪") {
+                Button("拖动裁剪框…") { startCrop(object) }.disabled(!object.canDragCrop)
                 Button("等比适应图片") { setPictureFit(object, fill: false) }
                 Button("等比填充画框") { setPictureFit(object, fill: true) }
                 Button("重置裁剪") { objectBinding(object.id, \.pictureCrop, fallback: nil).wrappedValue = nil }
@@ -1910,7 +1949,7 @@ struct EditorView: View {
     }
 
     private func handleShortcut(_ event: NSEvent) -> Bool {
-        guard session.screen == .editor, inlineGraphic == nil, !session.opening else { return false }
+        guard session.screen == .editor, inlineGraphic == nil, cropTarget == nil, !session.opening else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
             if finding { closeFind(); return true }
