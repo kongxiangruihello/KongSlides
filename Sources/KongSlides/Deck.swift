@@ -23,8 +23,7 @@ struct SlidesDocument {
     var deck = Deck()
 
     static func readNative(_ url: URL) throws -> Self {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        return Self(deck: try JSONDecoder().decode(Deck.self, from: data).validated())
+        Self(deck:try NativeReader.read(url).deck)
     }
 
     func writeNative(to url: URL) throws {

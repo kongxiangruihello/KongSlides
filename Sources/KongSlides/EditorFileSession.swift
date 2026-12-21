@@ -23,6 +23,7 @@ private struct OpenedDeck {
     var stamp: NativeDocumentStamp? = nil
     var imagePreparation = 0.0
     var cacheHit = false
+    var nativeStats:NativeReadStats? = nil
 }
 
 private enum NativeDocumentChanged: LocalizedError {
@@ -289,9 +290,9 @@ final class EditorFileSession {
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             if url.pathExtension.lowercased() == "kongslides" {
                 let stamp = NativeDocumentStamp(at: url)
-                let opened = try SlidesDocument.readNative(url)
+                let opened = try NativeReader.read(url)
                 guard stamp == NativeDocumentStamp(at: url) else { throw NativeDocumentChanged.externalModification }
-                return OpenedDeck(deck: opened.deck, stamp: stamp)
+                return OpenedDeck(deck: opened.deck, stamp: stamp,nativeStats:opened.stats)
             }
             let sourceStamp = NativeDocumentStamp(at: url)
             let key = LastImport.key(url)
@@ -344,7 +345,7 @@ final class EditorFileSession {
                                         requestedAt: requestedAt,
                                         readAndConvert: max(0, loadedAt - requestedAt - opened.imagePreparation),
                                         imagePreparation: opened.imagePreparation, uiInstalledAt: OpenTiming.now,
-                                        cacheHit: opened.cacheHit, previewReady: progress.previewAt.map { $0-requestedAt })
+                                        cacheHit: opened.cacheHit, nativeStats:opened.nativeStats, previewReady: progress.previewAt.map { $0-requestedAt })
                 NSDocumentController.shared.noteNewRecentDocumentURL(url)
                 refreshRecent()
                 updateLibrary { $0.noteOpened(url) }
