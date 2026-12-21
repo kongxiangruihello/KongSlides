@@ -57,7 +57,7 @@ struct DeckStorage {
         var images = [UUID: (data: Data, key: String)]()
     }
 
-    func write(_ input: Deck, revision: Revision? = nil, groupPages: Bool = false) throws {
+    func write(_ input: Deck, revision: Revision? = nil, groupPages: Bool = false, keepPrevious:Bool = false) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
@@ -121,18 +121,29 @@ struct DeckStorage {
         }
         let manifest = Manifest(header: meta, pages: pages, assets: assets.sorted(), imageKeys: imageKeys, grouped: grouped ? true : nil)
         let key = try store(JSONEncoder().encode(manifest))
+        var previousKeys = Set<String>()
+        let backup = folder.appendingPathComponent("previous")
+        if keepPrevious {
+            for candidate in [pointer,backup] {
+                guard let old = try? String(contentsOf:candidate,encoding:.utf8),old != key,
+                      let prior = try? JSONDecoder().decode(Manifest.self,from:read(old)) else { continue }
+                previousKeys = Set(prior.assets + prior.pages + [prior.header,old])
+                if candidate != backup { try Data(old.utf8).write(to:backup,options:.atomic) }
+                break
+            }
+        }
         // Publish only after all referenced files exist. Never mutate a live blob.
         try Data(key.utf8).write(to: pointer, options: .atomic)
         revision?.pages = next.pages
         revision?.images = next.images
-        let live = assets.union(pages).union([meta, key])
+        let live = assets.union(pages).union([meta, key]).union(previousKeys)
         for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !live.contains(name) {
             if let url = try? path(name) { try? fm.removeItem(at: url) }
         }
     }
 
-    func load() throws -> Deck {
-        let key = try String(contentsOf: pointer, encoding: .utf8)
+    func load(previous:Bool = false) throws -> Deck {
+        let key = try String(contentsOf: previous ? folder.appendingPathComponent("previous") : pointer, encoding: .utf8)
         let manifest = try JSONDecoder().decode(Manifest.self, from: read(key))
         let decoder = JSONDecoder()
         var dataByKey: [String: Data] = [:]

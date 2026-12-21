@@ -3,6 +3,7 @@ import Darwin
 
 struct NativeReadStats:Sendable {
     var fileBytes = 0,mediaBytes = 0
+    var blockCount = 0,blockHits = 0,retainedBlocks = 0
     var mapping = 0.0
     var indexHit = false,mediaHit = false
     var previewTime = 0.0
@@ -17,6 +18,7 @@ struct NativeReadStats:Sendable {
 // base64 as Strings. Only a Data decode may consume a temporary reference.
 enum NativeReader {
     private enum Retry:Error { case standard }
+    private struct SourceChanged:LocalizedError { var errorDescription:String? { "读取期间课件已变更，请重新打开。" } }
     private struct Plan {
         var compact = Data()
         var spans = [Range<Int>]()
@@ -24,55 +26,92 @@ enum NativeReader {
         var pages = [Range<Int>]()
     }
 
-    static func read(_ url:URL,preferred:UUID? = nil,
+    static func read(_ url:URL,preferred:UUID? = nil,useBlocks:Bool = true,
                      preview:((Slide,[UUID:Data],SlideCanvas,Int,Int)->Void)? = nil) throws -> (deck:Deck,stats:NativeReadStats?) {
         try Task.checkCancellation()
         let start = OpenTiming.now
         let stamp = NativeOpenCache.Identity(url)
         let bytes = try Data(contentsOf:url,options:.mappedIfSafe)
+        let input = useBlocks ? NativeBlockInput(url,stamp,size:bytes.count) : nil
         let mappedAt = OpenTiming.now
         if bytes.count >= 192*1024 {
             let cached = NativeOpenCache.lookup(url,stamp)
             for attempt in (cached == nil ? 1 : 0)...1 {
                 do {
                     let prior = attempt == 0 ? cached : nil
-                    let plan = try prior.map { try restore($0,bytes) } ?? index(bytes)
+                    let plan = try prior.map { try restore($0,bytes) } ?? index(bytes,input)
+                    input?.finishScan()
                     let indexed = OpenTiming.now
                     let mapped = prior.flatMap { NativeOpenCache.mapped($0,url:url) }
                     let mediaChecked = OpenTiming.now
-                    if let preview,mapped == nil,!plan.pages.isEmpty && bytes.count >= 8*1024*1024 {
+                    if let preview,mapped == nil,prior?.blocks == nil,!plan.pages.isEmpty && bytes.count >= 8*1024*1024 {
                         try? firstView(plan,bytes,preferred,preview)
                     }
                     try Task.checkCancellation()
                     let mediaStart = OpenTiming.now
-                    let items = try mapped ?? parallel(plan.spans.count) { i in
-                        try decode(bytes,plan.spans[i])
+                    var blocks = [NativeBlocks.Block]()
+                    var hits = 0,groupCount = 0
+                    let items:[Data]
+                    if let mapped { items = mapped }
+                    else if let input,!plan.spans.isEmpty {
+                        let dir = NativeOpenCache.folder
+                        try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                        let available = (try? dir.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity) ?? 0
+                        let groups = NativeBlocks.groups(plan.spans)
+                        groupCount = groups.count
+                        var remaining = NativeBlocks.budget(available:available)
+                        var keep = Set<Int>()
+                        for group in groups.sorted(by:{ $0.count > $1.count }) {
+                            let estimated = group.reduce(0) { $0+plan.spans[$1].count/4*3 }
+                            if remaining >= estimated { remaining -= estimated; keep.insert(group.lowerBound) }
+                        }
+                        let retained = keep
+                        let loaded = try parallel(groups.count,maxWorkers:4) { j -> NativeBlocks.Loaded in
+                            let group = groups[j]
+                            let old = prior?.blocks?.first(where:{ $0.first == group.lowerBound })
+                            do {
+                                return try NativeBlocks.load(group,prior:old,source:input,spans:plan.spans,url:url,keep:retained.contains(group.lowerBound))
+                            } catch is CancellationError { throw CancellationError() }
+                            catch {
+                                // Low disk space or legacy JSON escaping: fall back only for this block.
+                                let values = try group.map { try decode(bytes,plan.spans[$0]) }
+                                return NativeBlocks.Loaded(items:values,block:nil,hit:false)
+                            }
+                        }
+                        items = loaded.flatMap { $0.items }
+                        blocks = loaded.compactMap { $0.block }
+                        hits = loaded.filter { $0.hit }.count
+                    } else {
+                        items = try parallel(plan.spans.count) { i in try decode(bytes,plan.spans[i]) }
                     }
                     let decoded = OpenTiming.now
                     let result = try assemble(plan,items)
                     try Task.checkCancellation()
                     let deck = try result.validated()
                     let checked = OpenTiming.now
+                    if input != nil && stamp != NativeOpenCache.Identity(url) { throw SourceChanged() }
                     if let stamp,stamp == NativeOpenCache.Identity(url) {
                         var entry = prior ?? NativeOpenCache.Index(source:stamp,spans:plan.spans,pages:plan.pages)
-                        if prior == nil || entry.pages != plan.pages || (mapped == nil && prior?.storage != nil) {
+                        if prior == nil || entry.pages != plan.pages || (mapped == nil && prior?.storage != nil) || hits < groupCount {
                             entry = NativeOpenCache.Index(source:stamp,spans:plan.spans,pages:plan.pages,
                                 storage:mapped == nil ? nil : prior?.storage,lengths:mapped == nil ? nil : prior?.lengths,
-                                checksum:mapped == nil ? nil : prior?.checksum)
+                                checksum:mapped == nil ? nil : prior?.checksum,blocks:blocks.isEmpty ? nil : blocks)
                             NativeOpenCache.save(entry,at:url)
                             NativeOpenCache.queue.async { NativeOpenCache.prune() }
                         }
-                        if mapped == nil { NativeOpenCache.warm(entry,items:items,url:url) }
+                        if mapped == nil && input == nil { NativeOpenCache.warm(entry,items:items,url:url) }
                     }
                     var stats = NativeReadStats()
+                    stats.blockCount = groupCount; stats.blockHits = hits; stats.retainedBlocks = blocks.count
                     stats.fileBytes = bytes.count; stats.mediaBytes = items.reduce(0) { $0+$1.count }
                     stats.mapping = mappedAt-start; stats.indexing = indexed-mappedAt
                     stats.media = (decoded-mediaStart) + (mediaChecked-indexed)
                     stats.previewTime = mediaStart-mediaChecked
-                    stats.pages = checked-decoded; stats.indexHit = prior != nil; stats.mediaHit = mapped != nil
+                    stats.pages = checked-decoded; stats.indexHit = prior != nil; stats.mediaHit = mapped != nil || (hits > 0 && hits == groupCount)
                     stats.count = items.count; stats.batches = max(1,plan.pages.count)
                     return (deck,stats)
                 } catch is CancellationError { throw CancellationError() }
+                catch let changed as SourceChanged { throw changed }
                 catch { try Task.checkCancellation() }
             }
         }
@@ -151,19 +190,22 @@ enum NativeReader {
         show(page,images,canvas,group*96+local+1,(plan.pages.count-1)*96+tail.count)
     }
 
-    private static func index(_ bytes:Data) throws -> Plan {
+    private static func index(_ bytes:Data,_ input:NativeBlockInput?) throws -> Plan {
         var plan = Plan()
         try bytes.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
             guard let base = raw.baseAddress,raw[0] == 123 else { throw Retry.standard }
             let end = raw.count
-            if end >= 64*1024*1024 {
+            if end >= 64*1024*1024 && input == nil {
                 // Large first opens traverse the mapping from beginning to end.
                 _ = madvise(UnsafeMutableRawPointer(mutating:base),end,MADV_SEQUENTIAL)
             }
             var pos = 0,copyStart = 0
             func quote(_ offset:Int) throws -> Int {
-                guard offset < end,let p = memchr(base.advanced(by:offset),34,end-offset) else { throw Retry.standard }
-                return base.distance(to:UnsafeRawPointer(p))
+                guard offset < end else { throw Retry.standard }
+                let window = input == nil ? end-offset : min(16384,end-offset)
+                if let p = memchr(base.advanced(by:offset),34,window) { return base.distance(to:UnsafeRawPointer(p)) }
+                guard let input else { throw Retry.standard }
+                return try input.quote(from:offset+window)
             }
             var lastCheck = 0
             while pos < end {
@@ -318,10 +360,10 @@ enum NativeReader {
         func put(_ item:T,_ i:Int) { lock.lock(); result[i] = item; lock.unlock() }
         func fail(_ e:Error) { lock.lock(); error = e; lock.unlock() }
     }
-    private static func parallel<T>(_ n:Int,_ work:(Int)throws->T) throws -> [T] {
+    private static func parallel<T>(_ n:Int,maxWorkers:Int = 6,_ work:(Int)throws->T) throws -> [T] {
         guard n > 0 else { return [] }
         let queue = Queue<T>(n)
-        let limit = min(n,6,max(1,ProcessInfo.processInfo.activeProcessorCount-1))
+        let limit = min(n,maxWorkers,max(1,ProcessInfo.processInfo.activeProcessorCount-1))
         try Task.checkCancellation()
         return try withExtendedLifetime(queue) {
             DispatchQueue.concurrentPerform(iterations:limit) { _ in

@@ -26,6 +26,7 @@ enum NativeOpenCache {
         var storage:Identity?
         var lengths:[Int]?
         var checksum:String?
+        var blocks:[NativeBlocks.Block]?
     }
     static func path(_ url:URL,_ suffix:String) -> URL {
         folder.appendingPathComponent(LargeMedia.digest(Data(url.standardizedFileURL.path.utf8))).appendingPathExtension(suffix)
@@ -58,6 +59,9 @@ enum NativeOpenCache {
               let bytes = try? Data(contentsOf:file,options:.alwaysMapped),
               bytes.count == stamp.size,Identity(file) == stamp,
               LargeMedia.digest(bytes) == entry.checksum else { return nil }
+        return slices(bytes,sizes)
+    }
+    static func slices(_ bytes:Data,_ sizes:[Int]) -> [Data]? {
         // Rebase each immutable slice to zero for consumers that subscript by offset.
         return bytes.withUnsafeBytes { (raw:UnsafeRawBufferPointer) -> [Data]? in
             guard let base = raw.baseAddress else { return nil }
@@ -74,7 +78,7 @@ enum NativeOpenCache {
     }
     static func warm(_ entry:Index,items:[Data],url:URL) {
         let total = items.reduce(0) { $0+$1.count }
-        guard total >= 4*1024*1024,total <= limit,items.count == entry.spans.count else { return }
+        guard entry.source.size < Int64(NativeBlockInput.threshold),total >= 4*1024*1024,total <= limit,items.count == entry.spans.count else { return }
         queue.async {
             guard Identity(url) == entry.source,
                   let free = try? folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity,
@@ -108,13 +112,13 @@ enum NativeOpenCache {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) else { return }
         let entries = files.compactMap { url -> (URL,Identity)? in
-            guard let stamp = Identity(url) else { return nil }
+            guard url.pathExtension != "part",let stamp = Identity(url) else { return nil }
             return (url,stamp)
         }.sorted { $0.1.time > $1.1.time }
         var used:Int64 = 0
         for (i,item) in entries.enumerated() {
             used += item.1.size
-            if i >= 64 || used > Int64(limit) || item.1.time < Int(Date().timeIntervalSince1970)-7*86400 {
+            if i >= 128 || used > Int64(NativeBlocks.capacity) || item.1.time < Int(Date().timeIntervalSince1970)-7*86400 {
                 if Identity(item.0) == item.1 { try? fm.removeItem(at:item.0) }
             }
         }

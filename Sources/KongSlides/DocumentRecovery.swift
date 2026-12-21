@@ -24,7 +24,7 @@ enum RecoveryFiles {
         let package = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        try DeckStorage(folder: package.appendingPathComponent("Parts")).write(snapshot.deck, revision: revision)
+        try DeckStorage(folder: package.appendingPathComponent("Parts")).write(snapshot.deck, revision: revision,keepPrevious:true)
         let metadata = RecoveryMetadata(name: snapshot.name, savedAt: snapshot.savedAt)
         try JSONEncoder().encode(metadata).write(to: package.appendingPathComponent("Metadata.json"), options: .atomic)
     }
@@ -49,6 +49,10 @@ enum RecoveryFiles {
         }
         let data = try Data(contentsOf: entry.url.appendingPathComponent("Deck.kongslides"))
         return try JSONDecoder().decode(Deck.self, from: data).validated()
+    }
+
+    static func previous(_ entry:RecoveryEntry) throws -> Deck {
+        try DeckStorage(folder:entry.url.appendingPathComponent("Parts")).load(previous:true)
     }
 
     static func remove(_ id: UUID, in folder: URL = directory) throws {
@@ -123,6 +127,7 @@ struct RecoveryBrowser: View {
     @State private var preview: Deck?
     @State private var error: String?
     @State private var remove = false
+    @State private var older = false
 
     private var entry: RecoveryEntry? { entries.first { $0.id == selected } }
 
@@ -154,12 +159,13 @@ struct RecoveryBrowser: View {
                     }
                 }
             }
+            if older { Text("最新副本读取失败，正在预览上一次自动保存的版本。").foregroundStyle(.orange) }
             if let error { Text(error).foregroundStyle(.red) }
             HStack {
                 Button("删除所选恢复副本…", role: .destructive) { remove = true }.disabled(entry == nil)
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("恢复到当前窗口") {
+                Button(older ? "恢复上一次副本" : "恢复到当前窗口") {
                     if let entry, let preview, open(preview, entry.name) { dismiss() }
                 }.disabled(preview == nil).keyboardShortcut(.defaultAction)
             }
@@ -169,13 +175,17 @@ struct RecoveryBrowser: View {
         .onAppear { reload() }
         .task(id: selected) {
             preview = nil
+            older = false
             error = nil
             guard let entry else { return }
             do {
                 let loaded = try await Task.detached { try RecoveryFiles.read(entry) }.value
                 if !Task.isCancelled && selected == entry.id { preview = loaded }
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                let backup = await Task.detached { try? RecoveryFiles.previous(entry) }.value
+                guard !Task.isCancelled,selected == entry.id else { return }
+                if let backup { older = true;preview = backup }
+                else { self.error = error.localizedDescription }
             }
         }
         .alert("删除这个恢复副本？", isPresented: $remove) {

@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run tests
         env:
+          KONGSLIDES_MEMORY_CHECK: "1"
           STUDY_PREVIEW_DIR: ${{ github.workspace }}
           KONGSLIDES_WINDOWS_FIXTURE: ${{ github.workspace }}/Windows-classroom.pptx
         run: swift test

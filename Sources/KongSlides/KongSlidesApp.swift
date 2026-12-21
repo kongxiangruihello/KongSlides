@@ -314,7 +314,18 @@ struct EditorView: View {
         .sheet(isPresented: $showOpenTiming) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("课件打开耗时").font(.headline)
-                Text(session.openTiming?.report ?? "尚无打开记录。").monospacedDigit().textSelection(.enabled)
+                ScrollView {
+                    VStack(alignment:.leading,spacing:8) {
+                        Text(session.openTiming?.report ?? "尚无打开记录。").textSelection(.enabled)
+                        Divider()
+                        TimelineView(.periodic(from:.now,by:1)) { _ in
+                            VStack(alignment:.leading,spacing:3) {
+                                Text("当前进程内存　"+(OpenTiming.footprint.map { "\($0/1048576) MiB" } ?? "未记录"))
+                                Text("编辑器图片像素缓存　\(imageCache.rasterBytes/1048576) MiB")
+                            }
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).monospacedDigit()
+                }.frame(width:464,height:440)
                 Button("关闭") { showOpenTiming = false }.keyboardShortcut(.cancelAction)
             }
             .padding(18).frame(minWidth: 440)

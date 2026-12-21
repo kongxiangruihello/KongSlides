@@ -18,6 +18,17 @@ struct OpenTiming {
 
     static var now: Double { ProcessInfo.processInfo.systemUptime }
 
+    static var footprint:Int? {
+        var vm = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to:&vm) { ptr in
+            ptr.withMemoryRebound(to:integer_t.self,capacity:Int(count)) { words in
+                task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),words,&count)
+            }
+        }
+        return result == KERN_SUCCESS ? Int(vm.phys_footprint) : nil
+    }
+
     var report: String {
         func ms(_ seconds: Double?) -> String {
             seconds.map { "\(Int(($0 * 1000).rounded())) 毫秒" } ?? "等待记录"
@@ -25,7 +36,8 @@ struct OpenTiming {
         let detail = nativeStats.map { s in
             var usage = rusage()
             let peak = getrusage(RUSAGE_SELF,&usage) == 0 ? "\(usage.ru_maxrss/1048576) MiB" : "未记录"
-            return "\n课件大小　\(s.fileBytes/1048576) MiB\n文件映射准备　\(ms(s.mapping))\n文件索引（\(s.indexHit ? "复用" : "新建")）　\(ms(s.indexing))\n索引媒体　\(s.count) 项，\(s.mediaBytes/1048576) MiB\n媒体\(s.mediaHit ? "缓存校验与映射" : "解码")　\(ms(s.media))\n当前页预览准备　\(ms(s.previewTime))\n页面解析与校验（\(s.batches) 批）　\(ms(s.pages))\n应用进程峰值内存　\(peak)"
+            let blocks = s.blockCount > 0 ? "\n媒体分块　命中 \(s.blockHits) / \(s.blockCount)，保留 \(s.retainedBlocks) 块" : ""
+            return "\n课件大小　\(s.fileBytes/1048576) MiB\n文件映射准备　\(ms(s.mapping))\n文件索引（\(s.indexHit ? "复用" : "新建")）　\(ms(s.indexing))\n索引媒体　\(s.count) 项，\(s.mediaBytes/1048576) MiB\(blocks)\n媒体\(s.blockCount > 0 ? "分块读取" : (s.mediaHit ? "缓存校验与映射" : "解码"))　\(ms(s.media))\n当前页预览准备　\(ms(s.previewTime))\n页面解析与校验（\(s.batches) 批）　\(ms(s.pages))\n应用进程峰值内存　\(peak)"
         } ?? ""
         return """
         \(fileName) · \(pageCount) 页
