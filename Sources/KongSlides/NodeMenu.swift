@@ -6,7 +6,7 @@ struct StyleMenuTrigger:NSViewRepresentable {
     final class Trigger:NSButton {
         var build:(()->NSMenu)?
         @objc func showMenu(_ sender:Any?) {
-            guard let menu = build() else { return }
+            guard let menu = build?() else { return }
             menu.popUp(positioning:nil,at:NSPoint(x:0,y:isFlipped ? bounds.maxY+3 : -3),in:self)
         }
     }

@@ -24,7 +24,7 @@ enum NativeReader {
         try Task.checkCancellation()
         let start = OpenTiming.now
         let bytes = try Data(contentsOf:url,options:.mappedIfSafe)
-        if bytes.count >= 512*1024 {
+        if bytes.count >= 192*1024 {
             do {
                 let plan = try index(bytes)
                 let indexed = OpenTiming.now
@@ -103,7 +103,7 @@ enum NativeReader {
     // Each batch is decoded as a complete array. The remaining header also
     // goes through Codable, preserving required fields and unknown keys.
     private static func pageRanges(_ bytes:Data) throws -> [Range<Int>] {
-        guard bytes.count > 256*1024 else { return [] }
+        guard bytes.count > 128*1024 else { return [] }
         return try bytes.withUnsafeBytes { (b:UnsafeRawBufferPointer) -> [Range<Int>] in
             guard let base = b.baseAddress else { return [] }
             var i = 0,level = 0,begin = -1,n = 0
