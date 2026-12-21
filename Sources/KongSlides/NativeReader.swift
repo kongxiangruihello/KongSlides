@@ -2,6 +2,9 @@ import Foundation
 import Darwin
 
 struct NativeReadStats:Sendable {
+    var fileBytes = 0,mediaBytes = 0
+    var mapping = 0.0
+    var indexHit = false,mediaHit = false
     var indexing = 0.0
     var media = 0.0
     var pages = 0.0
@@ -20,34 +23,129 @@ enum NativeReader {
         var pages = [Range<Int>]()
     }
 
-    static func read(_ url:URL) throws -> (deck:Deck,stats:NativeReadStats?) {
+    static func read(_ url:URL,preferred:UUID? = nil,
+                     preview:((Slide,[UUID:Data],SlideCanvas,Int,Int)->Void)? = nil) throws -> (deck:Deck,stats:NativeReadStats?) {
         try Task.checkCancellation()
         let start = OpenTiming.now
+        let stamp = NativeOpenCache.Identity(url)
         let bytes = try Data(contentsOf:url,options:.mappedIfSafe)
+        let mappedAt = OpenTiming.now
         if bytes.count >= 192*1024 {
-            do {
-                let plan = try index(bytes)
-                let indexed = OpenTiming.now
-                let items = try parallel(plan.spans.count) { i -> Data in
-                    let range = plan.spans[i]
-                    // A Data slice shares the mapping and does not retain a copied String.
-                    let slice = bytes[range]
-                    if let value = Data(base64Encoded:slice) { return value }
-                    // Older JSONEncoder versions escape forward slashes.
-                    guard slice.contains(92) else { throw Retry.standard }
-                    return try JSONDecoder().decode(Data.self,from:bytes[(range.lowerBound-1)...range.upperBound])
-                }
-                let decoded = OpenTiming.now
-                let result = try assemble(plan,items)
-                try Task.checkCancellation()
-                let deck = try result.validated()
-                let stats = NativeReadStats(indexing:indexed-start,media:decoded-indexed,pages:OpenTiming.now-decoded,
-                                             count:items.count,batches:max(1,plan.pages.count))
-                return (deck,stats)
-            } catch is CancellationError { throw CancellationError() }
-            catch { try Task.checkCancellation() }
+            let cached = NativeOpenCache.lookup(url,stamp)
+            for attempt in (cached == nil ? 1 : 0)...1 {
+                do {
+                    let prior = attempt == 0 ? cached : nil
+                    let plan = try prior.map { try restore($0,bytes) } ?? index(bytes)
+                    let indexed = OpenTiming.now
+                    let mapped = prior.flatMap { NativeOpenCache.mapped($0,url:url) }
+                    if let preview,mapped == nil,!plan.pages.isEmpty && bytes.count >= 8*1024*1024 {
+                        try? firstView(plan,bytes,preferred,preview)
+                    }
+                    try Task.checkCancellation()
+                    let mediaStart = OpenTiming.now
+                    let items = try mapped ?? parallel(plan.spans.count) { i in
+                        try decode(bytes,plan.spans[i])
+                    }
+                    let decoded = OpenTiming.now
+                    let result = try assemble(plan,items)
+                    try Task.checkCancellation()
+                    let deck = try result.validated()
+                    let checked = OpenTiming.now
+                    if let stamp,stamp == NativeOpenCache.Identity(url) {
+                        var entry = prior ?? NativeOpenCache.Index(source:stamp,spans:plan.spans,pages:plan.pages)
+                        if prior == nil || entry.pages != plan.pages || (mapped == nil && prior?.storage != nil) {
+                            entry = NativeOpenCache.Index(source:stamp,spans:plan.spans,pages:plan.pages,
+                                storage:mapped == nil ? nil : prior?.storage,lengths:mapped == nil ? nil : prior?.lengths,
+                                checksum:mapped == nil ? nil : prior?.checksum)
+                            NativeOpenCache.save(entry,at:url)
+                            NativeOpenCache.queue.async { NativeOpenCache.prune() }
+                        }
+                        if mapped == nil { NativeOpenCache.warm(entry,items:items,url:url) }
+                    }
+                    var stats = NativeReadStats()
+                    stats.fileBytes = bytes.count; stats.mediaBytes = items.reduce(0) { $0+$1.count }
+                    stats.mapping = mappedAt-start; stats.indexing = indexed-mappedAt
+                    stats.media = decoded-mediaStart + mediaStart-indexed
+                    stats.pages = checked-decoded; stats.indexHit = prior != nil; stats.mediaHit = mapped != nil
+                    stats.count = items.count; stats.batches = max(1,plan.pages.count)
+                    return (deck,stats)
+                } catch is CancellationError { throw CancellationError() }
+                catch { try Task.checkCancellation() }
+            }
         }
         return (try JSONDecoder().decode(Deck.self,from:bytes).validated(),nil)
+    }
+
+    private static func decode(_ bytes:Data,_ range:Range<Int>) throws -> Data {
+        let slice = bytes[range]
+        if let value = Data(base64Encoded:slice) { return value }
+        guard slice.contains(92) else { throw Retry.standard }
+        return try JSONDecoder().decode(Data.self,from:bytes[(range.lowerBound-1)...range.upperBound])
+    }
+
+    private static func restore(_ entry:NativeOpenCache.Index,_ bytes:Data) throws -> Plan {
+        var plan = Plan()
+        var offset = 0
+        for (i,r) in entry.spans.enumerated() {
+            guard r.lowerBound > offset,r.upperBound < bytes.count,r.count >= 4096,
+                  bytes[r.lowerBound-1] == 34,bytes[r.upperBound] == 34 else { throw Retry.standard }
+            plan.compact.append(bytes[offset..<r.lowerBound])
+            plan.compact.append(contentsOf:(plan.marker+String(i)).utf8)
+            offset = r.upperBound
+        }
+        if offset == 0 { plan.compact = bytes } else { plan.compact.append(bytes[offset...]) }
+        plan.spans = entry.spans
+        for r in entry.pages {
+            guard r.lowerBound > 0,r.upperBound < plan.compact.count,r.lowerBound < r.upperBound,
+                  plan.compact[r.lowerBound] == 123,plan.compact[r.upperBound-1] == 125 else { throw Retry.standard }
+        }
+        plan.pages = entry.pages.isEmpty ? try pageRanges(plan.compact) : entry.pages
+        return plan
+    }
+
+    // Resolve by stable slide UUID. Only hydrate the chosen slide's image blobs
+    // for its preview. The editor still receives a complete, validated document.
+    private static func firstView(_ plan:Plan,_ bytes:Data,_ preferred:UUID?,
+                                  _ show:(Slide,[UUID:Data],SlideCanvas,Int,Int)->Void) throws {
+        guard let first = plan.pages.first,let last = plan.pages.last else { return }
+        struct Header:Decodable { var images:[UUID:String];var canvas:SlideCanvas? }
+        struct PageID:Decodable { var id:UUID }
+        var header = Data(plan.compact[..<first.lowerBound]);header.append(plan.compact[last.upperBound...])
+        let decoder = JSONDecoder()
+        let meta = try decoder.decode(Header.self,from:header)
+        let canvas = meta.canvas ?? .widescreen
+        guard canvas.isValid else { return }
+        func batch(_ i:Int) -> Data {
+            var d = Data([91]); d.append(plan.compact[plan.pages[i]]); d.append(93); return d
+        }
+        var group = 0
+        if let preferred {
+            let key = Data(preferred.uuidString.utf8)
+            for (i,r) in plan.pages.enumerated() where plan.compact.range(of:key,in:r) != nil {
+                if try decoder.decode([PageID].self,from:batch(i)).contains(where:{$0.id == preferred}) { group = i;break }
+            }
+        }
+        let tail = try decoder.decode([PageID].self,from:batch(plan.pages.count-1))
+        func unpack(_ key:String) throws -> Data {
+            if key.hasPrefix(plan.marker),let i = Int(key.dropFirst(plan.marker.count)),plan.spans.indices.contains(i) {
+                return try decode(bytes,plan.spans[i])
+            }
+            guard let data = Data(base64Encoded:key) else { throw Retry.standard }
+            return data
+        }
+        // Never decode movies or unrelated embedded assets just for a preview.
+        decoder.dataDecodingStrategy = .custom { _ in Data() }
+        let pages = try decoder.decode([Slide].self,from:batch(group))
+        let local = pages.firstIndex(where:{$0.id == preferred}) ?? 0
+        guard pages.indices.contains(local) else { return }
+        let page = pages[local]
+        guard page.objects.allSatisfy({ $0.movie == nil && $0.vectorPDF == nil }) else { return }
+        var images = [UUID:Data]()
+        for id in Set(page.objects.compactMap(\.imageID)) {
+            if let key = meta.images[id] { images[id] = try unpack(key) }
+        }
+        _ = try Deck(slides:[page],images:images,canvas:canvas).validated()
+        show(page,images,canvas,group*96+local+1,(plan.pages.count-1)*96+tail.count)
     }
 
     private static func index(_ bytes:Data) throws -> Plan {

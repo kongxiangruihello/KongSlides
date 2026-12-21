@@ -284,13 +284,30 @@ final class EditorFileSession {
         let progress = ImportProgress()
         self.progress = progress
         let stop = progress.stop
-        let preferred = max(1, homeLibrary.previews[HomeLibrary.path(url)]?.page ?? 1) - 1
+        let lastPage = homeLibrary.previews[HomeLibrary.path(url)]
+        let preferred = max(1,lastPage?.page ?? 1)-1
+        let preferredID = positions.page(for:url) ?? lastPage?.pageID
+        let native = url.pathExtension.lowercased() == "kongslides"
+        if native,let lastPage,lastPage.pageID == preferredID,let thumb = lastPage.thumbnailPNG {
+            progress.nativePage = lastPage.page
+            progress.preview = thumb
+            progress.previousSnapshot = true
+            progress.previewAt = OpenTiming.now
+        }
         let work = Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             if url.pathExtension.lowercased() == "kongslides" {
                 let stamp = NativeDocumentStamp(at: url)
-                let opened = try NativeReader.read(url)
+                let opened = try NativeReader.read(url,preferred:preferredID) { slide,images,canvas,number,total in
+                    guard !Task.isCancelled,let data = HomeThumbnail.render(slide,images:images,canvas:canvas) else { return }
+                    Task { @MainActor in
+                        progress.previousSnapshot = false
+                        progress.nativePage = number
+                        progress.preview = data
+                        progress.previewAt = progress.previewAt ?? OpenTiming.now
+                    }
+                }
                 guard stamp == NativeDocumentStamp(at: url) else { throw NativeDocumentChanged.externalModification }
                 return OpenedDeck(deck: opened.deck, stamp: stamp,nativeStats:opened.stats)
             }
@@ -305,6 +322,7 @@ final class EditorFileSession {
                 let preview = ClassroomExport.image(slide, images: images, canvas: canvas, longEdge: 1440)
                 Task { @MainActor in
                     progress.preview = preview
+                    if preview != nil { progress.previewAt = OpenTiming.now }
                     progress.draftID = slide.id
                     progress.draftPage = slide.importReport?.sourcePage ?? 1
                     progress.draftNotes = slide.speakerNotes

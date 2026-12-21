@@ -22,7 +22,10 @@ struct KongSlidesStartup: View {
                 Text("KongSlides").font(.system(size: 42, weight: .semibold))
                 Text("课件编辑与课堂放映")
                     .font(.headline).foregroundStyle(.white.opacity(0.8))
-                if let total = session.progress.total, session.opening {
+                if session.opening,let page = session.progress.nativePage,let data = session.progress.preview {
+                    NativeReadingPreview(data:data,page:page,previous:session.progress.previousSnapshot,width:300)
+                    Button("取消打开") { session.cancelOpening() }.tint(.white)
+                } else if let total = session.progress.total, session.opening {
                     if session.progress.draftID != nil { Button("编辑第 \(session.progress.draftPage) 页讲稿") { session.progress.editDraft() } }
                 if let data = session.progress.preview { HomeCover(data: data).frame(width: 280, height: 158) }
                     ProgressView(value: Double(session.progress.completed), total: Double(total)) {
@@ -382,7 +385,9 @@ struct KongSlidesHome: View {
 
     private var loading: some View {
         HStack {
-            if let total = session.progress.total, total > 0 {
+            if let page = session.progress.nativePage,let data = session.progress.preview {
+                NativeReadingPreview(data:data,page:page,previous:session.progress.previousSnapshot,width:180)
+            } else if let total = session.progress.total, total > 0 {
                 ProgressView(value: Double(session.progress.completed), total: Double(total))
                 if session.progress.draftID != nil { Button("编辑第 \(session.progress.draftPage) 页讲稿") { session.progress.editDraft() } }
                 if let data = session.progress.preview { HomeCover(data: data).frame(width: 160, height: 90) }
@@ -530,4 +535,29 @@ struct KongSlidesHome: View {
         }
     }
 
+}
+
+struct NativeReadingPreview:View {
+    let data:Data
+    let page:Int
+    let previous:Bool
+    let width:CGFloat
+    var body:some View {
+        ViewThatFits(in:.horizontal) {
+            HStack {
+                HomeCover(data:data).frame(width:width,height:width*9/16)
+                status
+            }
+            VStack {
+                HomeCover(data:data).frame(width:width,height:width*9/16)
+                status
+            }
+        }
+    }
+    var status:some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(previous ? "上次预览 · 第 \(page) 页" : "当前预览 · 第 \(page) 页").font(.headline)
+            HStack { ProgressView().controlSize(.small); Text("正在读取并校验课件…") }.font(.caption)
+        }.fixedSize(horizontal:true,vertical:false)
+    }
 }

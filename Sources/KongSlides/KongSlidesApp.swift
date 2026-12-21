@@ -212,7 +212,9 @@ struct EditorView: View {
             if importing || session.opening {
                 let progress = session.opening ? session.progress : importProgress
                 HStack {
-                    if let count = progress.total, count > 0 {
+                    if let number = progress.nativePage,let data = progress.preview {
+                        NativeReadingPreview(data:data,page:number,previous:progress.previousSnapshot,width:150)
+                    } else if let count = progress.total, count > 0 {
                         ProgressView(value: Double(progress.completed), total: Double(count))
                         if session.opening, progress.draftID != nil { Button("编辑第 \(progress.draftPage) 页讲稿") { progress.editDraft() } }
                         if let data = progress.preview { HomeCover(data: data).frame(width: 102, height: 58) }
@@ -251,7 +253,7 @@ struct EditorView: View {
             if event.modifierFlags.contains(.option) { canvasSnap = nil }
         }))
         .onAppear {
-            imageCache.preload(deck, positions: [index, index + 1])
+            imageCache.preload(deck, positions: [index, index + 1, index - 1])
             if deck.slides.first?.id != slideID { pageToReveal = slideID }
             if deck.slides.count < 100 && deck.importedTitle != nil && deck.slides.contains(where: { $0.importReport != nil }) {
                 reviewMode = .imported
@@ -3251,6 +3253,8 @@ private enum TeachingSheet: String, Identifiable {
 final class ImportProgress {
     let stop = ImportStop()
     var previewAt: Double?
+    var nativePage:Int?
+    var previousSnapshot = false
     var completed = 0
     var total: Int?
     var preview: Data?

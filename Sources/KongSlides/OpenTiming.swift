@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct OpenTiming {
     let fileName: String
@@ -21,12 +22,14 @@ struct OpenTiming {
             seconds.map { "\(Int(($0 * 1000).rounded())) 毫秒" } ?? "等待记录"
         }
         let detail = nativeStats.map { s in
-            "\n文件索引　\(ms(s.indexing))\n媒体解码（\(s.count) 项）　\(ms(s.media))\n页面解析与校验（\(s.batches) 批）　\(ms(s.pages))"
+            var usage = rusage()
+            let peak = getrusage(RUSAGE_SELF,&usage) == 0 ? "\(usage.ru_maxrss/1048576) MiB" : "未记录"
+            return "\n课件大小　\(s.fileBytes/1048576) MiB\n文件映射准备　\(ms(s.mapping))\n文件索引（\(s.indexHit ? "复用" : "新建")）　\(ms(s.indexing))\n索引媒体　\(s.count) 项，\(s.mediaBytes/1048576) MiB\n媒体\(s.mediaHit ? "缓存校验与映射" : "解码")　\(ms(s.media))\n页面解析与校验（\(s.batches) 批）　\(ms(s.pages))\n应用进程峰值内存　\(peak)"
         } ?? ""
         return """
         \(fileName) · \(pageCount) 页
         读取方式　\(cacheHit ? "使用上次导入缓存" : "读取原文件")\(detail)
-        大图预览就绪　\(previewReady == nil ? "未使用" : ms(previewReady))
+        预览数据就绪　\(previewReady == nil ? "未使用" : ms(previewReady))
         文件读取与结构转换（含图片）　\(ms(readAndConvert + imagePreparation))
         \(nativeStats == nil ? "图片处理累计（与转换重叠）　"+ms(imagePreparation) : "读取模式　原生分批读取")
         安装文稿与恢复页码　\(ms(max(0, uiInstalledAt - requestedAt - readAndConvert - imagePreparation)))

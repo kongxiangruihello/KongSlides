@@ -33,6 +33,8 @@ enum NativeWriter {
             } == true && clonefile(destination.path, temporary.path, 0) == 0
         if !cloned { try Data().write(to: temporary, options: .withoutOverwriting) }
         let file = try FileHandle(forUpdating: temporary)
+        var offsets = [Range<Int>]()
+        var indexedParts = [Data]()
         var offset: UInt64 = 0
         func append(_ bytes: Data) throws {
             for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: 65536) {
@@ -59,11 +61,16 @@ enum NativeWriter {
                 }
                 try append(json[cursor...range.lowerBound])
                 let bytes = parts[index]
+                let startOffset = Int(offset)
                 let chunk = 768 * 1024
                 for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: chunk) {
                     try Task.checkCancellation()
                     let stop = min(start + chunk, bytes.endIndex)
                     try append(bytes[start..<stop].base64EncodedData())
+                }
+                if Int(offset)-startOffset >= 4096 {
+                    offsets.append(startOffset..<Int(offset))
+                    indexedParts.append(bytes)
                 }
                 cursor = end
             }
@@ -77,6 +84,7 @@ enum NativeWriter {
             throw error
         }
         try Task.checkCancellation()
+        let prepared = NativeOpenCache.Identity(temporary)
         var directory: ObjCBool = false
         if fm.fileExists(atPath: destination.path, isDirectory: &directory) {
             guard !directory.boolValue, let initial, initial == NativeDocumentStamp(at: destination) else {
@@ -86,6 +94,13 @@ enum NativeWriter {
         } else {
             guard initial == nil else { throw CocoaError(.fileWriteUnknown) }
             try fm.moveItem(at: temporary, to: destination)
+        }
+        if !offsets.isEmpty,let prepared,let live = NativeOpenCache.Identity(destination),
+           live.inode == prepared.inode,live.device == prepared.device,live.size == prepared.size,
+           live.time == prepared.time,live.nanos == prepared.nanos {
+            let entry = NativeOpenCache.Index(source:live,spans:offsets,pages:[])
+            NativeOpenCache.save(entry,at:destination)
+            NativeOpenCache.warm(entry,items:indexedParts,url:destination)
         }
     }
 }
