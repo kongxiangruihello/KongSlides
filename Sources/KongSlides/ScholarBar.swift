@@ -118,18 +118,16 @@ struct ScholarTools:View {
                 Image(systemName:folded ? "plus.circle" : "minus.circle").font(.system(size:15,weight:.medium)).frame(width:32,height:32)
             }.disabled(!hasKids).help(folded ? "展开分支（空格）" : "折叠分支（空格）")
                 .accessibilityLabel(folded ? "展开分支" : "折叠分支")
-            ZStack {
-                HStack(spacing:4) {
-                    Image(systemName:"paintbrush").font(.system(size:13))
-                    Text("样式").font(ScholarBar.script)
-                }.foregroundStyle(ScholarBar.ink)
+            HStack(alignment:.center,spacing:5) {
+                Image(systemName:"paintbrush").font(.system(size:13))
+                    .frame(width:16).accessibilityHidden(true)
+                Text("样式").font(ScholarBar.script).lineLimit(1).fixedSize()
+                    .frame(width:30)
+                Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
+                    .frame(width:10).accessibilityHidden(true)
             }
-                .frame(width:70,height:32).tint(ScholarBar.ink)
-                .overlay(alignment:.trailing) {
-                    Image(systemName:"chevron.down").font(.system(size:9,weight:.bold))
-                        .foregroundStyle(ScholarBar.ink).padding(.trailing,3)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
+                .foregroundStyle(ScholarBar.ink)
+                .frame(width:70,height:32)
                 .background(ScholarBar.ink.opacity(overMenu ? 0.09 : 0),in:RoundedRectangle(cornerRadius:8))
                 .overlay { StyleMenuTrigger(build:options) }
                 .onHover { overMenu = $0 }.help("样式、图片、备注与分支")

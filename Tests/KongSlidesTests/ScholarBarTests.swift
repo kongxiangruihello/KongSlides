@@ -39,6 +39,20 @@ final class ScholarBarTests:XCTestCase {
             XCTAssertEqual(host.fittingSize,ScholarBar.size)
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in:host.bounds))
             host.cacheDisplay(in:host.bounds,to:bitmap)
+            // At the 400pt reference size the style control spans x=270...340.
+            // Verify the glyphs and chevron leave a clear strip in both appearances.
+            func hasInk(_ xs:Range<Int>) -> Bool {
+                for x in xs {
+                    for y in 21..<41 {
+                        guard let pixel = bitmap.colorAt(x:x*bitmap.pixelsWide/400,y:y*bitmap.pixelsHigh/62)?.usingColorSpace(.sRGB) else { continue }
+                        if dark ? pixel.greenComponent > 0.58 : pixel.greenComponent < 0.56 { return true }
+                    }
+                }
+                return false
+            }
+            XCTAssertTrue(hasInk(294..<322))
+            XCTAssertFalse(hasInk(324..<327),"Keep the chevron clear of 式")
+            XCTAssertTrue(hasInk(328..<339))
             let png = try XCTUnwrap(bitmap.representation(using:.png,properties:[:]))
             XCTAssertGreaterThan(png.count,1000)
             if let folder = ProcessInfo.processInfo.environment["STUDY_PREVIEW_DIR"] {
