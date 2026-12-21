@@ -187,6 +187,7 @@ struct EditorView: View {
 
     private var editorSurface: some View {
         VStack(spacing: 0) {
+            if inlineGraphic?.newMind != true && inlineGraphic?.original?.kind != .mindMap {
             controls.disabled(inlineGraphic != nil || cropTarget != nil)
             Divider()
             HStack(spacing:0) {
@@ -207,6 +208,7 @@ struct EditorView: View {
                 paint: useStyleBrush
             )
             }.disabled(inlineGraphic != nil || cropTarget != nil)
+            }
             if importing || session.opening {
                 let progress = session.opening ? session.progress : importProgress
                 HStack {

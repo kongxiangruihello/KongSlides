@@ -10,26 +10,20 @@ struct MindBoard:View {
     let cancel:()->Void
     let apply:(CourseGraphic)throws->Void
     let object:SlideObject
-    @State private var tree:MindTree
-    @State private var selected:UUID
-    @State private var title:String
-    @State private var editing = false
-    @State private var input = ""
-    @State private var undo:[MindTree] = []
-    @State private var redo:[MindTree] = []
-    @State private var zoom = 1.0
-    @State private var dataOpen = false
-    @State private var source = ""
-    @State private var message = ""
-    @AppStorage("mind.input.width") private var inputWidth = 238.0
-    @AppStorage("mind.input.height") private var inputHeight = 86.0
-    @State private var inputStart:CGRect?
-    @State private var fromTop = false
-    @State private var nodeStart:CGRect?
-    @State private var nodeSize:CGSize?
-    @State private var drag:CGPoint?
-    @State private var noteOpen = false
-    @State private var note = ""
+    @State var tree:MindTree
+    @State var selected:UUID
+    @State var title:String
+    @State var editing = false
+    @State var input = ""
+    @State var undo:[MindTree] = []
+    @State var redo:[MindTree] = []
+    @State var zoom = 1.0
+    @State var dataOpen = false
+    @State var source = ""
+    @State var message = ""
+    @State var revision = 0
+    @State var noteOpen = false
+    @State var note = ""
 
     init(request:GraphicRequest,page:Slide,images:[UUID:Data],canvas:SlideCanvas,cancel:@escaping ()->Void,apply:@escaping (CourseGraphic)throws->Void) {
         self.request = request; self.page = page; self.images = images; self.canvas = canvas
@@ -42,22 +36,13 @@ struct MindBoard:View {
         object = page.objects.first(where:{$0.id == request.target}) ?? SlideObject(kind:.image,x:(canvas.width-960*f)/2,y:(canvas.height-540*f)/2,width:960*f,height:540*f)
     }
     var node:MindNodeData { tree.nodes.first(where:{$0.id == selected}) ?? tree.nodes[0] }
-    var scene:MindScene {
-        var draft = tree
-        if let nodeSize,let i = draft.nodes.firstIndex(where:{$0.id == selected}) { draft.nodes[i].customSize = nodeSize }
-        return MindScene(draft,title:title,selected:selected)
-    }
-    var preview:Slide {
-        var p = page
-        if request.newMind { p.objects.append(object) }
-        return p
-    }
+    var scene:MindScene { MindScene(tree,title:title,selected:selected) }
     func update(_ action:(inout MindTree)->Void) {
         var next = tree
         action(&next)
         guard next != tree, next.valid else { return }
         undo.append(tree); if undo.count > 100 { undo.removeFirst() }
-        redo = []; tree = next; message = ""
+        redo = []; tree = next; message = ""; revision += 1
     }
     func style(_ action:(inout MindNodeData)->Void) {
         guard let i = tree.nodes.firstIndex(where:{$0.id == selected}) else { return }
@@ -67,15 +52,18 @@ struct MindBoard:View {
         finish()
         if back,let old = undo.popLast() { redo.append(tree); tree = old }
         else if !back,let new = redo.popLast() { undo.append(tree); tree = new }
-        selected = tree.nodes[0].id
+        selected = tree.nodes[0].id; revision += 1
     }
     func edit(_ id:UUID) {
-        finish(); selected = id; input = node.name; editing = true
+        finish(); selected = id; input = tree.nodes.first(where:{$0.id == id})?.name ?? ""; editing = true
     }
     func finish() {
         guard editing else { return }
         let name = input.trimmingCharacters(in:.whitespacesAndNewlines)
-        if !name.isEmpty { style { $0.name = name } }
+        if !name.isEmpty && name != node.name {
+            let size = NodeMetrics.size(name,node:node,root:node.parent == nil)
+            style { $0.name = name; $0.contentSize = size }
+        }
         editing = false
     }
     func add(_ mode:Int) {
@@ -124,7 +112,7 @@ struct MindBoard:View {
             case 36,76:add(1)
             case 51,117:remove()
             case 53:save()
-            case 49:style { $0.folded.toggle() }
+            case 49:return false
             default:return false
             }
         } else { return false }
@@ -146,7 +134,7 @@ struct MindBoard:View {
         if source == tree.source { dataOpen = false;return }
         do {
             var fresh = try MindTree(CourseGraphic(kind:.mindMap,title:title,source:source))
-            fresh.layout = tree.layout; fresh.guided = tree.guided
+            fresh.layout = tree.layout; fresh.guided = tree.guided; fresh.theme = tree.theme
             var pool = Dictionary(grouping:tree.nodes,by:\.name)
             for i in fresh.nodes.indices.reversed() {
                 let n = fresh.nodes[i]
@@ -165,14 +153,8 @@ struct MindBoard:View {
             Divider()
             HStack(spacing:0) {
                 GeometryReader { geo in
-                    let fit = min((geo.size.width-28)/canvas.width,(geo.size.height-28)/canvas.height)
-                    let scale = max(0.05,fit*zoom)
-                    ScrollView([.horizontal,.vertical]) {
-                        board(scene,scale)
-                            .frame(width:canvas.width*scale,height:canvas.height*scale)
-                            .background(.white).shadow(radius:4).padding(12)
-                            .frame(minWidth:geo.size.width,minHeight:geo.size.height)
-                    }
+                    NativeMindPanel(owner:self,size:geo.size)
+                        .disabled(dataOpen)
                 }.background(Color(nsColor:.underPageBackgroundColor))
                 if dataOpen {
                     Divider()
@@ -190,7 +172,7 @@ struct MindBoard:View {
             Divider()
             HStack {
                 if message.isEmpty {
-                    Text("双击改名 · Tab 子级 · 回车同级 · 空格折叠 · 拖到节点换上级 · 拖到空白自由定位")
+                    Text("双击改名或新建 · Tab 子级 · 回车同级 · 轻按空格折叠 · 按住空格拖动画布 · 捏合缩放")
                 } else { Text(message).foregroundStyle(.red) }
                 Spacer()
                 Text("\(tree.nodes.count) 个节点")
@@ -204,7 +186,15 @@ struct MindBoard:View {
     }
     var header:some View {
         HStack(spacing:10) {
-            Text("思维导图").font(.headline)
+            Button {
+                guard let w = NSApp.keyWindow else { return }
+                w.toggleFullScreen(nil)
+            } label:{ Image(systemName:"arrow.up.left.and.arrow.down.right") }.help("切换全屏")
+            Picker("主题",selection:Binding(get:{tree.theme ?? .classic},set:{ v in
+                finish(); update { $0.theme = v }
+            })) {
+                ForEach(MindTheme.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().frame(width:77)
             TextField("图题（可选）",text:$title).frame(maxWidth:180)
             Picker("布局",selection:Binding(get:{tree.layout},set:{ value in
                 finish()
@@ -217,7 +207,7 @@ struct MindBoard:View {
             }.labelsHidden().frame(width:112)
             Button { restore(true) } label:{ Image(systemName:"arrow.uturn.backward") }.disabled(undo.isEmpty).help("撤销")
             Button { restore(false) } label:{ Image(systemName:"arrow.uturn.forward") }.disabled(redo.isEmpty).help("重做")
-            Slider(value:$zoom,in:1...4).frame(width:80)
+            Slider(value:$zoom,in:1...8).frame(width:70)
             Button("\(Int(zoom*100))%") { zoom = 1 }.help("恢复整页")
             Toggle("放映时逐层展开",isOn:Binding(get:{tree.guided},set:{ v in update { $0.guided = v } }))
             Spacer()
@@ -227,116 +217,14 @@ struct MindBoard:View {
         }
     }
 
-    func local(_ p:CGPoint,_ scale:CGFloat) -> CGPoint {
-        ChartCoordinates(object).source(CGPoint(x:p.x/scale-object.x,y:p.y/scale-object.y))
-    }
-    func find(_ p:CGPoint,_ view:MindScene,_ scale:CGFloat) -> UUID? {
-        let xy = local(p,scale)
-        guard let i = view.boxes.lastIndex(where:{$0.contains(xy)}) else { return nil }
-        return view.nodes[i].id
-    }
-    func drop(_ value:DragGesture.Value,_ view:MindScene,_ scale:CGFloat) {
-        drag = nil; finish()
-        guard let id = find(value.startLocation,view,scale) else { return }
-        selected = id
-        if let other = find(value.location,view,scale),other != id {
-            var moved = false
-            update { moved = $0.move(id,to:other) }
-            if !moved { message = "不能将中心主题或上级节点移入其分支。" }
-        } else {
-            let point = local(value.location,scale)
-            update { map in
-                if let i = map.nodes.firstIndex(where:{$0.id == id}) {
-                    map.nodes[i].point = point
-                    if map.layout == .both { map.layout = .free }
-                }
-            }
+    func create(at point:CGPoint) {
+        finish()
+        var id:UUID?
+        update { map in
+            id = map.add(map.nodes[0].id,mode:0)
+            if let i = map.nodes.firstIndex(where:{$0.id == id}) { map.nodes[i].point = point }
         }
-    }
-    func board(_ view:MindScene,_ scale:CGFloat) -> some View {
-        ZStack(alignment:.topLeading) {
-            SlideSurface(slide:preview,images:images,canvas:canvas,minds:[object.id:view])
-                .contentShape(Rectangle())
-                .onTapGesture(count:2,coordinateSpace:.local) { p in
-                    if let id = find(p,view,scale) { edit(id) }
-                }
-                .onTapGesture(coordinateSpace:.local) { p in
-                    if let id = find(p,view,scale) {
-                        finish(); selected = id
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                    } else if editing { finish() } else { save() }
-                }
-                .gesture(DragGesture(minimumDistance:5).onChanged { v in
-                    if let id = find(v.startLocation,view,scale) { finish(); selected = id; drag = v.location }
-                }.onEnded { v in drop(v,view,scale) })
-            if let drag {
-                Text(node.name).lineLimit(1).padding(7).background(.regularMaterial,in:Capsule())
-                    .position(drag).allowsHitTesting(false)
-            }
-            if let i = view.nodes.firstIndex(where:{$0.id == selected}),drag == nil {
-                let r = view.boxes[i]
-                let localPoint = ChartCoordinates(object).local(CGPoint(x:r.midX,y:r.midY))
-                let x = (object.x+localPoint.x)*scale, y = (object.y+localPoint.y)*scale
-                let gap = r.height*scale*object.height/1080+27
-                if editing {
-                    inputBox(CGPoint(x:x,y:y),scale:scale).id(selected)
-                } else {
-                    nodeHandle(r,scale:scale)
-                    floating(view.expandable.contains(selected))
-                        .position(x:max(166,min(canvas.width*scale-166,x)),
-                                  y:min(canvas.height*scale-22,y-gap < 23 ? y+gap : y-gap))
-                }
-            }
-        }.coordinateSpace(name:"mindBoard").disabled(dataOpen)
-    }
-
-    func inputBox(_ center:CGPoint,scale:CGFloat) -> some View {
-        let limit = CGSize(width:canvas.width*scale,height:canvas.height*scale)
-        let frame = MindResize.input(center: center, preferred:CGSize(width:inputWidth,height:inputHeight),limit:limit)
-        let origin = inputStart.map { start in
-            fromTop ? CGPoint(x:start.maxX-frame.width,y:start.maxY-frame.height) : start.origin
-        } ?? frame.origin
-        return MindText(value:$input,done:finish,child:{add(0)},sibling:{add(1)},cancel:{editing = false})
-            .padding(.leading,18).padding(.trailing,6).padding(.top,5).padding(.bottom,17)
-            .frame(width:frame.width,height:frame.height)
-            .background(.background,in:RoundedRectangle(cornerRadius:8))
-            .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.accentColor,lineWidth:2))
-            .overlay(alignment:.bottomTrailing) { grip(frame,limit,false) }
-            .overlay(alignment:.topLeading) { grip(frame,limit,true) }
-            .position(x:origin.x+frame.width/2,y:origin.y+frame.height/2)
-            .onDisappear { inputStart = nil }
-    }
-    func grip(_ frame:CGRect,_ limit:CGSize,_ top:Bool) -> some View {
-        Image(systemName:top ? "arrow.up.left" : "arrow.down.right")
-            .font(.system(size:11,weight:.bold)).foregroundStyle(Color.accentColor)
-            .frame(width:19,height:17).contentShape(Rectangle())
-            .help("拖动调整输入框宽度和高度，双击恢复默认尺寸")
-            .onTapGesture(count:2) { inputWidth = 238; inputHeight = 86 }
-            .gesture(DragGesture(minimumDistance:2,coordinateSpace:.named("mindBoard")).onChanged { v in
-                let start = inputStart ?? frame
-                fromTop = top; inputStart = start
-                let size = MindResize.drag(start,by:v.translation,limit:limit,fromTop:top)
-                inputWidth = size.width; inputHeight = size.height
-            }.onEnded { _ in inputStart = nil })
-    }
-    func nodeHandle(_ box:CGRect,scale:CGFloat) -> some View {
-        let p = ChartCoordinates(object).local(CGPoint(x:box.maxX,y:box.minY))
-        return RoundedRectangle(cornerRadius:3).fill(.white)
-            .overlay(RoundedRectangle(cornerRadius:3).stroke(Color.accentColor,lineWidth:2))
-            .frame(width:11,height:11).padding(5).contentShape(Rectangle())
-            .help("拖动调整节点尺寸，双击恢复自动尺寸")
-            .onTapGesture(count:2) { style { $0.customSize = nil } }
-            .gesture(DragGesture(minimumDistance:2,coordinateSpace:.named("mindBoard")).onChanged { v in
-                let start = nodeStart ?? box
-                nodeStart = start
-                let a = local(v.startLocation,scale), b = local(v.location,scale)
-                nodeSize = CGSize(width:min(960,max(24,start.width+2*(b.x-a.x))),
-                                  height:min(540,max(16,start.height-2*(b.y-a.y))))
-            }.onEnded { _ in
-                if let nodeSize { style { $0.customSize = nodeSize } }
-                nodeStart = nil; nodeSize = nil
-            })
-            .position(x:(object.x+p.x)*scale,y:(object.y+p.y)*scale)
+        if let id { selected = id; input = ""; editing = true }
     }
     func floating(_ hasKids:Bool) -> some View {
         HStack(spacing:9) {
@@ -350,7 +238,6 @@ struct MindBoard:View {
                 Button("复制分支",action:copyBranch)
                 Button("粘贴为子级",action:pasteBranch)
                 Button("恢复节点自动尺寸") { style { $0.customSize = nil } }
-                Button("恢复输入框默认尺寸") { inputWidth = 238; inputHeight = 86 }
                 Button("取消手动定位") { style { $0.point = nil } }
                 Divider()
                 Menu("字体") {
@@ -400,52 +287,6 @@ struct MindBoard:View {
             }
         }
     }
-}
-
-private struct MindText:NSViewRepresentable {
-    @Binding var value:String
-    let done:()->Void
-    let child:()->Void
-    let sibling:()->Void
-    let cancel:()->Void
-    final class Field:NSTextView {
-        var owner:MindText?
-        override func didChangeText() { super.didChangeText(); owner?.value = string }
-        override func keyDown(with event:NSEvent) {
-            guard !hasMarkedText(),let owner else { super.keyDown(with:event); return }
-            switch event.keyCode {
-            case 53:owner.cancel()
-            case 48:owner.child()
-            case 36,76:
-                if event.modifierFlags.contains(.shift) { insertNewline(nil) }
-                else if event.modifierFlags.contains(.command) { owner.done() }
-                else { owner.sibling() }
-            default:super.keyDown(with:event)
-            }
-        }
-    }
-    func makeNSView(context:Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        let field = Field(frame:NSRect(x:0,y:0,width:220,height:64))
-        field.isRichText = false; field.font = .systemFont(ofSize:17)
-        field.isHorizontallyResizable = false
-        field.minSize = CGSize(width:0,height:30)
-        field.isVerticallyResizable = true; field.autoresizingMask = [.width]
-        field.textContainer?.widthTracksTextView = true
-        field.string = value; field.owner = self
-        scroll.documentView = field
-        DispatchQueue.main.async { field.window?.makeFirstResponder(field); field.selectAll(nil) }
-        return scroll
-    }
-    func updateNSView(_ view:NSScrollView,context:Context) {
-        guard let field = view.documentView as? Field else { return }
-        field.owner = self
-        if view.contentSize.width > 1 && field.frame.width != view.contentSize.width {
-            field.setFrameSize(CGSize(width:view.contentSize.width,height:field.frame.height))
-        }
-    }
-    static func dismantleNSView(_ view:NSScrollView,coordinator:()) { (view.documentView as? Field)?.owner = nil }
 }
 
 enum MindResize {

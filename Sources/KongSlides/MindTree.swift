@@ -10,6 +10,7 @@ struct MindNodeData: Codable, Equatable, Identifiable {
     var picture:Data?
     var point:CGPoint?
     var customSize:CGSize?
+    var contentSize:CGSize?
     var folded = false
     var bold = false
     var font = ""
@@ -29,6 +30,7 @@ struct MindTree: Codable, Equatable {
     var nodes:[MindNodeData]
     var layout = Layout.both
     var guided = false
+    var theme:MindTheme?
     init(nodes:[MindNodeData]) { self.nodes = nodes }
     init(_ graphic:CourseGraphic) throws {
         if let tree = graphic.mind, tree.source == graphic.source, tree.valid { self = tree; return }
@@ -38,7 +40,7 @@ struct MindTree: Codable, Equatable {
     }
     var valid:Bool {
         guard !nodes.isEmpty, nodes[0].parent == nil, Set(nodes.map(\.id)).count == nodes.count,
-              nodes.allSatisfy({ ($0.customSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && (8...72).contains($0.size) && ($0.point?.x.isFinite ?? true) && ($0.point?.y.isFinite ?? true) }) else { return false }
+              nodes.allSatisfy({ ($0.contentSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && ($0.customSize.map { (24...960).contains($0.width) && (16...540).contains($0.height) } ?? true) && (8...72).contains($0.size) && ($0.point?.x.isFinite ?? true) && ($0.point?.y.isFinite ?? true) }) else { return false }
         return branch(nodes[0].id).count == nodes.count
     }
     var source:String {
@@ -111,6 +113,7 @@ struct MindTree: Codable, Equatable {
 struct MindScene {
     let title:String
     let layout:MindTree.Layout
+    let theme:MindTheme
     var nodes:[MindNodeData] = []
     var boxes:[CGRect] = []
     var parents:[Int?] = []
@@ -119,7 +122,7 @@ struct MindScene {
     var selected:UUID?
     var focused:UUID?
     init(_ tree:MindTree,title:String,selected:UUID? = nil,focus:UUID? = nil) {
-        self.title = title; layout = tree.layout; self.selected = selected; focused = focus
+        self.title = title; layout = tree.layout; theme = tree.theme ?? .classic; self.selected = selected; focused = focus
         guard let root = tree.nodes.first(where:{$0.id == focus}) ?? tree.nodes.first else { return }
         let children = Dictionary(grouping:tree.nodes,by:\.parent)
         nodes = [root]; parents = [nil]; branches = [0]
@@ -173,6 +176,13 @@ struct MindScene {
                 boxes.append(CGRect(x:x-w/2,y:y-h/2,width:w,height:h))
             }
         }
+        for j in nodes.indices {
+            if let size = nodes[j].contentSize, nodes[j].customSize == nil {
+                let old = boxes[j]
+                let w = min(old.width*1.08,size.width), h = min(old.height*1.15,size.height)
+                boxes[j] = CGRect(x:old.midX-w/2,y:old.midY-h/2,width:w,height:h)
+            }
+        }
         if focus == nil {
             for j in nodes.indices {
                 if nodes[j].point != nil || nodes[j].customSize != nil {
@@ -185,17 +195,17 @@ struct MindScene {
         }
     }
 
-    func draw(_ cg:CGContext) {
+    func tint(_ i:Int) -> String {
+        let colors = theme.colors
+        return nodes[i].fill ?? (i == 0 ? theme.root : colors[(branches[i]-1)%colors.count])
+    }
+
+    func draw(_ cg:CGContext,only:Int? = nil) {
         cg.saveGState()
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext:cg,flipped:false)
         defer { NSGraphicsContext.restoreGraphicsState(); cg.restoreGState() }
-        cg.setFillColor(NSColor.white.cgColor)
-        cg.fill(CGRect(x:0,y:0,width:960,height:540))
-        let palette = ["286365","A64D32","346790","80537C","8D651D","43674A"]
-        func color(_ i:Int) -> String {
-            nodes[i].fill ?? (i == 0 ? "203749" : palette[(branches[i]-1)%palette.count])
-        }
+        func color(_ i:Int) -> String { tint(i) }
         func text(_ name:String,_ r:CGRect,_ font:NSFont,_ ink:String) {
             guard r.width > 0,r.height > 0 else { return }
             let lines = name.components(separatedBy:"\n").map { NSAttributedString(string:$0,attributes:[.font:font,.foregroundColor:Palette.color(ink)]) }
@@ -208,6 +218,9 @@ struct MindScene {
             }
             cg.restoreGState()
         }
+        if only == nil {
+        cg.setFillColor(NSColor.white.cgColor)
+        cg.fill(CGRect(x:0,y:0,width:960,height:540))
         if !title.isEmpty { text(title,CGRect(x:30,y:460,width:900,height:65),.systemFont(ofSize:28,weight:.semibold),"203749") }
         cg.setLineCap(.round)
         if layout == .fish, let first = boxes.first {
@@ -234,13 +247,16 @@ struct MindScene {
             }
             cg.strokePath()
         }
-        for (j,n) in nodes.enumerated() {
+        }
+        let indices = only.map { $0..<($0+1) } ?? nodes.indices
+        for j in indices {
+            let n = nodes[j]
             let r = boxes[j]
             let radius = n.shape == "方形" ? 0 : min(min(r.width,r.height)/2,n.shape == "胶囊" ? 100 : 10)
             let path = CGPath(roundedRect:r,cornerWidth:radius,cornerHeight:radius,transform:nil)
             cg.addPath(path); cg.setFillColor(Palette.color(color(j)).cgColor); cg.fillPath()
             if n.border != nil || selected == n.id {
-                cg.addPath(path); cg.setStrokeColor(Palette.color(selected == n.id ? "F4B431" : (n.border ?? "FFFFFF")).cgColor)
+                cg.addPath(path); cg.setStrokeColor(Palette.color(selected == n.id ? "5D9DDE" : (n.border ?? "FFFFFF")).cgColor)
                 cg.setLineWidth(selected == n.id ? 4 : 2); cg.strokePath()
             }
             var bounds = r.insetBy(dx:min(8,r.width*0.08),dy:min(4,r.height*0.08))
@@ -255,7 +271,8 @@ struct MindScene {
             let face = NSFont(name:n.font,size:size) ?? NSFont.systemFont(ofSize:size,weight:.medium)
             let font = n.bold ? (NSFont(descriptor:face.fontDescriptor.withSymbolicTraits(.bold),size:size) ?? NSFont.boldSystemFont(ofSize:size)) : face
             let prefix = n.symbol.isEmpty ? "" : n.symbol+" "
-            text(prefix+n.name+(n.folded && expandable.contains(n.id) ? " ＋" : ""),bounds,font,n.ink)
+            let label = n.contentSize == nil ? n.name : NodeMetrics.wrap(n.name,font:font,width:max(20,bounds.width))
+            text(prefix+label+(n.folded && expandable.contains(n.id) ? " ＋" : ""),bounds,font,n.ink)
         }
     }
 }
