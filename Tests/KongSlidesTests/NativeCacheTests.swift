@@ -56,6 +56,9 @@ final class NativeCacheTests:XCTestCase {
         let first = try XCTUnwrap(warm.deck.images[ids[1]])
         XCTAssertEqual(first.startIndex,0)
         XCTAssertEqual(first[0],1)
+        var detached = first
+        detached[0] = 9
+        XCTAssertEqual(warm.deck.images[ids[1]]?[0],1)
         try Data("corrupt".utf8).write(to:raw,options:.atomic)
         let repaired = try NativeReader.read(url)
         XCTAssertTrue(repaired.deck == deck)
@@ -66,6 +69,18 @@ final class NativeCacheTests:XCTestCase {
         XCTAssertEqual(fresh.stats?.indexHit,false)
         XCTAssertTrue(fresh.deck == deck)
         NativeOpenCache.queue.sync {}
+        clean()
+        deck.slides.swapAt(1805,101)
+        try NativeWriter.write(deck,to:url)
+        clean()
+        var restoredNumber = 0
+        let reordered = try NativeReader.read(url,preferred:target) { slide,_,_,number,_ in
+            if slide.id == target { restoredNumber = number }
+        }
+        XCTAssertEqual(restoredNumber,102)
+        XCTAssertTrue(reordered.deck == deck)
+        NativeOpenCache.queue.sync {}
+        deck.slides.swapAt(1805,101)
         let copy = url.appendingPathExtension("new")
         defer { try? fm.removeItem(at:copy);try? fm.removeItem(at:NativeOpenCache.path(copy,"idx")) }
         var changed = Deck(slides:Array(deck.slides.reversed()))

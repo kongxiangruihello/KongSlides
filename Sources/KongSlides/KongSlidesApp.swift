@@ -214,6 +214,7 @@ struct EditorView: View {
                 HStack {
                     if let number = progress.nativePage,let data = progress.preview {
                         NativeReadingPreview(data:data,page:number,previous:progress.previousSnapshot,width:150)
+                            .onAppear { progress.nativeShownAt = progress.nativeShownAt ?? OpenTiming.now }
                     } else if let count = progress.total, count > 0 {
                         ProgressView(value: Double(progress.completed), total: Double(count))
                         if session.opening, progress.draftID != nil { Button("编辑第 \(progress.draftPage) 页讲稿") { progress.editDraft() } }
@@ -3253,6 +3254,7 @@ private enum TeachingSheet: String, Identifiable {
 final class ImportProgress {
     let stop = ImportStop()
     var previewAt: Double?
+    var nativeShownAt:Double?
     var nativePage:Int?
     var previousSnapshot = false
     var completed = 0

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 // Disposable local accelerators. No change to the portable native document.
 // Keep only byte ranges in the index; always read text and page IDs from source.
@@ -64,7 +65,8 @@ enum NativeOpenCache {
             for size in sizes {
                 guard size > 0,size <= bytes.count-offset else { return nil }
                 let ptr = UnsafeMutableRawPointer(mutating:base.advanced(by:offset))
-                out.append(Data(bytesNoCopy:ptr,count:size,deallocator:.custom { [bytes] _,_ in withExtendedLifetime(bytes) {} }))
+                let slice = NSData(bytesNoCopy:ptr,length:size,deallocator:{ [bytes] _,_ in withExtendedLifetime(bytes) {} })
+                out.append(Data(referencing:slice))
                 offset += size
             }
             return offset == bytes.count ? out : nil
@@ -84,7 +86,11 @@ enum NativeOpenCache {
                 guard fm.createFile(atPath:temporary.path,contents:nil,attributes:[.posixPermissions:0o600]) else { return }
                 let file = try FileHandle(forWritingTo:temporary)
                 defer { try? file.close() }
-                for part in items { try file.write(contentsOf:part) }
+                var hash = SHA256()
+                for part in items {
+                    hash.update(data:part)
+                    try file.write(contentsOf:part)
+                }
                 try file.close()
                 guard Identity(url) == entry.source else { return }
                 let target = path(url,"media")
@@ -92,7 +98,7 @@ enum NativeOpenCache {
                 var indexed = entry
                 indexed.lengths = items.map(\.count)
                 indexed.storage = stored
-                indexed.checksum = LargeMedia.digest(try Data(contentsOf:target,options:.alwaysMapped))
+                indexed.checksum = hash.finalize().map { String(format:"%02x",$0) }.joined()
                 save(indexed,at:url)
             } catch { return }
             prune()

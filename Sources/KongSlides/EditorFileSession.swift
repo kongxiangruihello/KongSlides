@@ -363,7 +363,8 @@ final class EditorFileSession {
                                         requestedAt: requestedAt,
                                         readAndConvert: max(0, loadedAt - requestedAt - opened.imagePreparation),
                                         imagePreparation: opened.imagePreparation, uiInstalledAt: OpenTiming.now,
-                                        cacheHit: opened.cacheHit, nativeStats:opened.nativeStats, previewReady: progress.previewAt.map { $0-requestedAt })
+                                        cacheHit: opened.cacheHit, nativeStats:opened.nativeStats, previewReady: progress.previewAt.map { $0-requestedAt },
+                                        previewShown:progress.nativeShownAt.map { $0-requestedAt })
                 NSDocumentController.shared.noteNewRecentDocumentURL(url)
                 refreshRecent()
                 updateLibrary { $0.noteOpened(url) }

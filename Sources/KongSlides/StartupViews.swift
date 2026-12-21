@@ -24,6 +24,7 @@ struct KongSlidesStartup: View {
                     .font(.headline).foregroundStyle(.white.opacity(0.8))
                 if session.opening,let page = session.progress.nativePage,let data = session.progress.preview {
                     NativeReadingPreview(data:data,page:page,previous:session.progress.previousSnapshot,width:300)
+                    .onAppear { session.progress.nativeShownAt = session.progress.nativeShownAt ?? OpenTiming.now }
                     Button("取消打开") { session.cancelOpening() }.tint(.white)
                 } else if let total = session.progress.total, session.opening {
                     if session.progress.draftID != nil { Button("编辑第 \(session.progress.draftPage) 页讲稿") { session.progress.editDraft() } }
@@ -387,6 +388,7 @@ struct KongSlidesHome: View {
         HStack {
             if let page = session.progress.nativePage,let data = session.progress.preview {
                 NativeReadingPreview(data:data,page:page,previous:session.progress.previousSnapshot,width:180)
+                    .onAppear { session.progress.nativeShownAt = session.progress.nativeShownAt ?? OpenTiming.now }
             } else if let total = session.progress.total, total > 0 {
                 ProgressView(value: Double(session.progress.completed), total: Double(total))
                 if session.progress.draftID != nil { Button("编辑第 \(session.progress.draftPage) 页讲稿") { session.progress.editDraft() } }

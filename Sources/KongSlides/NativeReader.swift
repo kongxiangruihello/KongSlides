@@ -5,6 +5,7 @@ struct NativeReadStats:Sendable {
     var fileBytes = 0,mediaBytes = 0
     var mapping = 0.0
     var indexHit = false,mediaHit = false
+    var previewTime = 0.0
     var indexing = 0.0
     var media = 0.0
     var pages = 0.0
@@ -38,6 +39,7 @@ enum NativeReader {
                     let plan = try prior.map { try restore($0,bytes) } ?? index(bytes)
                     let indexed = OpenTiming.now
                     let mapped = prior.flatMap { NativeOpenCache.mapped($0,url:url) }
+                    let mediaChecked = OpenTiming.now
                     if let preview,mapped == nil,!plan.pages.isEmpty && bytes.count >= 8*1024*1024 {
                         try? firstView(plan,bytes,preferred,preview)
                     }
@@ -65,7 +67,8 @@ enum NativeReader {
                     var stats = NativeReadStats()
                     stats.fileBytes = bytes.count; stats.mediaBytes = items.reduce(0) { $0+$1.count }
                     stats.mapping = mappedAt-start; stats.indexing = indexed-mappedAt
-                    stats.media = decoded-mediaStart + mediaStart-indexed
+                    stats.media = (decoded-mediaStart) + (mediaChecked-indexed)
+                    stats.previewTime = mediaStart-mediaChecked
                     stats.pages = checked-decoded; stats.indexHit = prior != nil; stats.mediaHit = mapped != nil
                     stats.count = items.count; stats.batches = max(1,plan.pages.count)
                     return (deck,stats)
@@ -153,6 +156,10 @@ enum NativeReader {
         try bytes.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
             guard let base = raw.baseAddress,raw[0] == 123 else { throw Retry.standard }
             let end = raw.count
+            if end >= 64*1024*1024 {
+                // Large first opens traverse the mapping from beginning to end.
+                _ = madvise(UnsafeMutableRawPointer(mutating:base),end,MADV_SEQUENTIAL)
+            }
             var pos = 0,copyStart = 0
             func quote(_ offset:Int) throws -> Int {
                 guard offset < end,let p = memchr(base.advanced(by:offset),34,end-offset) else { throw Retry.standard }
@@ -200,6 +207,13 @@ enum NativeReader {
     // Only split the top-level slides array, and only at object boundaries.
     // Each batch is decoded as a complete array. The remaining header also
     // goes through Codable, preserving required fields and unknown keys.
+    static func rememberTextPages(_ bytes:Data,at url:URL) {
+        guard bytes.count >= 192*1024,let stamp = NativeOpenCache.Identity(url),
+              let pages = try? pageRanges(bytes),!pages.isEmpty,stamp.size == bytes.count,
+              let original = try? Data(contentsOf:url,options:.mappedIfSafe),original == bytes else { return }
+        NativeOpenCache.save(.init(source:stamp,spans:[],pages:pages),at:url)
+        NativeOpenCache.queue.async { NativeOpenCache.prune() }
+    }
     private static func pageRanges(_ bytes:Data) throws -> [Range<Int>] {
         guard bytes.count > 128*1024 else { return [] }
         return try bytes.withUnsafeBytes { (b:UnsafeRawBufferPointer) -> [Range<Int>] in

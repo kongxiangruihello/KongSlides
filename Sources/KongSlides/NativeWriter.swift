@@ -19,6 +19,7 @@ enum NativeWriter {
         if parts.isEmpty && initial == nil {
             try Task.checkCancellation()
             try json.write(to: destination, options: .atomic)
+            NativeReader.rememberTextPages(json,at:destination)
             return
         }
         let fm = FileManager.default
@@ -95,6 +96,7 @@ enum NativeWriter {
             guard initial == nil else { throw CocoaError(.fileWriteUnknown) }
             try fm.moveItem(at: temporary, to: destination)
         }
+        if parts.isEmpty { NativeReader.rememberTextPages(json,at:destination) }
         if !offsets.isEmpty,let prepared,let live = NativeOpenCache.Identity(destination),
            live.inode == prepared.inode,live.device == prepared.device,live.size == prepared.size,
            live.time == prepared.time,live.nanos == prepared.nanos {
