@@ -4,7 +4,7 @@ import AppKit
 extension MindBoard {
     func selectWire(_ id:UUID,label:Bool = false) {
         finish(); linking = nil; wireID = id; wireScope = "当前连线"
-        if label { focusLabel += 1 }
+        focusLabel = label ? focusLabel+1 : 0
     }
     func startLink() {
         finish(); wireID = nil; linking = selected
@@ -53,9 +53,10 @@ struct WireBar:View {
         guard var f = owner.tree.format(id) else { return }
         modify(&f)
         let count = owner.undo.count
+        let version = owner.revision
         let oldest = owner.undo.first
         owner.update { $0.setWire(id,f,scope:local ? "当前连线" : owner.wireScope) }
-        if merge && grouping && owner.undo.count > 0 {
+        if merge && grouping && version != owner.revision && owner.undo.count > 0 {
             if owner.undo.count > count { owner.undo.removeLast() }
             else if count == 100,let oldest,owner.undo.first != oldest { owner.undo.removeLast(); owner.undo.insert(oldest,at:0) }
         }
@@ -121,6 +122,7 @@ struct WireBar:View {
                 .onSubmit { typing = false; grouping = false }
                 .onChange(of:typing) { _,_ in grouping = false }
             if isLink { Button(action:owner.deleteLink) { Image(systemName:"trash") }.help("删除关联线") }
+            Button { owner.wireBarBottom.toggle() } label:{ Image(systemName:owner.wireBarBottom ? "arrow.up.to.line" : "arrow.down.to.line") }.help("移到画布另一侧")
             Button { owner.wireID = nil } label:{ Image(systemName:"xmark") }
         }.controlSize(.small).padding(.horizontal,12).padding(.vertical,7)
         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:9))

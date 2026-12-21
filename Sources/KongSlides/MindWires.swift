@@ -47,13 +47,17 @@ extension MindTree {
     func format(_ id:UUID) -> WireFormat? {
         if let link = relations?.first(where:{ $0.id == id }) { return link.format }
         guard let n = nodes.first(where:{$0.id == id}),n.parent != nil else { return nil }
-        return n.wire ?? defaultWire(n,preset,layout)
+        if let f = n.wire { return f }
+        var depth = 1, parent = n.parent
+        while let p = parent,depth < 4,let next = nodes.first(where:{$0.id == p})?.parent { depth += 1; parent = next }
+        return defaultWire(n,preset,layout,depth)
     }
     mutating func setWire(_ id:UUID,_ f:WireFormat,scope:String = "当前连线") {
         if let i = relations?.firstIndex(where:{$0.id == id}) {
             relations?[i].format = f
             if scope == "当前连线" { return }
         }
+        if scope == "当前连线",let i = nodes.firstIndex(where:{$0.id == id}) { nodes[i].wire = f; return }
         let root = relations?.first(where:{$0.id == id})?.to ?? id
         let ids = scope == "当前分支" ? Set(branch(root).map(\.id)) : [root]
         let parent = nodes.first(where:{$0.id == root})?.parent
@@ -125,8 +129,9 @@ extension MindScene {
     }
     func routedWires() -> [WireArt] {
         var result = [WireArt]()
+        let grid = boxes.count > 96 ? WireGrid(boxes) : nil
         for key in wireKeys {
-            result.append(WireArt(self,key,previous:result))
+            result.append(WireArt(self,key,previous:result,grid:grid))
         }
         return result
     }
@@ -152,7 +157,7 @@ struct WireArt {
         return []
     }
     var color:NSColor { Palette.color(ink).withAlphaComponent(min(1,max(0,format.alpha))) }
-    init(_ scene:MindScene,_ k:WireKey,override:WireFormat? = nil,previous:[WireArt]? = nil) {
+    init(_ scene:MindScene,_ k:WireKey,override:WireFormat? = nil,previous:[WireArt]? = nil,grid:WireGrid? = nil) {
         key = k
         let node = scene.nodes[k.b],depth = scene.levels[k.b]
         let relation = k.relation ? scene.relations.first(where:{$0.id == k.id}) : nil
@@ -201,7 +206,7 @@ struct WireArt {
             }
         }
         if let previous,!f.manual {
-            route(scene,previous)
+            route(scene,previous,grid)
         }
         path.move(to:points[0])
         if !detour && !f.elbow && f.kind != "直线" { path.addCurve(to:t,control1:c,control2:d) }
@@ -219,17 +224,17 @@ struct WireArt {
         if !f.label.isEmpty { labelBounds(scene,previous ?? []) }
     }
 
-    mutating func route(_ scene:MindScene,_ earlier:[WireArt]) {
+    mutating func route(_ scene:MindScene,_ earlier:[WireArt],_ grid:WireGrid?) {
         let a = points[0],b = points.last!
         let area = pathBounds(points).insetBy(dx:-5,dy:-5)
-        let candidates = scene.boxes.indices.filter { $0 != key.a && $0 != key.b && area.intersects(scene.boxes[$0]) }
+        let candidates = (grid?.near(area) ?? Array(scene.boxes.indices)).filter { $0 != key.a && $0 != key.b && area.intersects(scene.boxes[$0]) }
         let peers = earlier.suffix(48).filter { $0.key.a != key.a && $0.key.b != key.a && $0.key.b != key.b && $0.key.a != key.b && $0.path.boundingBoxOfPath.insetBy(dx:-1,dy:-1).intersects(area) }
         let blockers = candidates.filter { cuts(points,scene.boxes[$0].insetBy(dx:-3,dy:-3)) }
         let crosses = peers.contains { crossesWire(points,$0.points) }
         guard !blockers.isEmpty || crosses else { return }
         let obstacle = blockers.reduce(area) { $0.union(scene.boxes[$1]) }
         let region = obstacle.insetBy(dx:-24,dy:-24)
-        let nearby = scene.boxes.indices.filter { $0 != key.a && $0 != key.b && region.intersects(scene.boxes[$0]) }
+        let nearby = (grid?.near(region) ?? Array(scene.boxes.indices)).filter { $0 != key.a && $0 != key.b && region.intersects(scene.boxes[$0]) }
         let check = earlier.suffix(48).filter { $0.key.a != key.a && $0.key.b != key.a && $0.key.b != key.b && $0.key.a != key.b && $0.path.boundingBoxOfPath.insetBy(dx:-1,dy:-1).intersects(region) }
         func score(_ p:[CGPoint]) -> CGFloat {
             var cost:CGFloat = 0
@@ -377,4 +382,28 @@ private func crossesWire(_ p:[CGPoint],_ q:[CGPoint]) -> Bool {
         }
     }
     return false
+}
+
+struct WireGrid {
+    private var cells = Array(repeating:[Int](),count:24*14)
+    init(_ boxes:[CGRect]) {
+        for (i,r) in boxes.enumerated() {
+            for y in Self.rows(r) {
+                for x in Self.cols(r) { cells[y*24+x].append(i) }
+            }
+        }
+    }
+    private static func cols(_ r:CGRect) -> ClosedRange<Int> {
+        Int(max(0,min(23,r.minX/40)))...Int(max(0,min(23,r.maxX/40)))
+    }
+    private static func rows(_ r:CGRect) -> ClosedRange<Int> {
+        Int(max(0,min(13,r.minY/40)))...Int(max(0,min(13,r.maxY/40)))
+    }
+    func near(_ r:CGRect) -> [Int] {
+        var found = Set<Int>()
+        for y in Self.rows(r) {
+            for x in Self.cols(r) { found.formUnion(cells[y*24+x]) }
+        }
+        return Array(found)
+    }
 }

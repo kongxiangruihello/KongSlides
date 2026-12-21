@@ -233,6 +233,7 @@ private final class MindCanvasView:NSView {
         scene = value; index = MindIndex(value)
         adjusting = nil; draft = nil
         let wires = planned ?? value.routedWires()
+        let oldArt = art
         order = wires.map { $0.key.id }
         art = Dictionary(uniqueKeysWithValues:wires.map { ($0.key.id,$0) })
         let o = owner.object, geom = ChartCoordinates(o)
@@ -260,7 +261,7 @@ private final class MindCanvasView:NSView {
                     layer.contents = nil
                 }
             }
-            syncVisible(true,duration:duration,old:was,previous:previous)
+            syncVisible(true,duration:duration,existing:oldArt)
             selection()
         }
     }
@@ -281,7 +282,7 @@ private final class MindCanvasView:NSView {
         guard let layer else { return world.bounds }
         return world.convert(visibleRect,from:layer).insetBy(dx:-24,dy:-24)
     }
-    func syncVisible(_ changed:Bool,duration:Double = 0,old:MindScene? = nil,previous:MindIndex? = nil) {
+    func syncVisible(_ changed:Bool,duration:Double = 0,existing:[UUID:WireArt] = [:]) {
         let region = graphVisible
         for i in scene.nodes.indices {
             let id = scene.nodes[i].id,r = scene.boxes[i]
@@ -292,7 +293,10 @@ private final class MindCanvasView:NSView {
         for id in order {
             guard let wire = art[id] else { continue }
             if wire.path.boundingBoxOfPath.insetBy(dx:-12,dy:-12).intersects(region) || wire.caption.intersects(region) || id == chosen {
-                if changed || paths[id] == nil { displayWire(wire) }
+                if changed || paths[id] == nil {
+                    if paths[id] != nil,let old = existing[id],old.points == wire.points,old.ink == wire.ink,old.weight == wire.weight,old.format == wire.format,old.caption == wire.caption { continue }
+                    displayWire(wire)
+                }
             } else { paths.removeValue(forKey:id)?.removeFromSuperlayer() }
         }
     }
@@ -524,8 +528,9 @@ private final class MindCanvasView:NSView {
         }
         if hit(p) == nil,let id = wireAt(p) {
             window?.makeFirstResponder(self)
-            owner.selectWire(id,label:event.clickCount == 2)
-            if event.clickCount == 2 { owner.resetWire(id) }
+            let editLabel = event.clickCount == 2 && (art[id]?.key.relation == true || art[id]?.caption.contains(p) == true)
+            owner.selectWire(id,label:editLabel)
+            if event.clickCount == 2 { if !editLabel { owner.resetWire(id) } }
             else if let wire = art[id],wire.format.elbow { adjusting = (wire,"m") }
             return
         }

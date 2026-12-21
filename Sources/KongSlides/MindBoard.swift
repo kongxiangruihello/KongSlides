@@ -23,6 +23,7 @@ struct MindBoard:View {
     @State var message = ""
     @State var revision = 0
     @State var noteOpen = false
+    @State var wireBarBottom = false
     @State var wireID:UUID?
     @State var linking:UUID?
     @State var focusLabel = 0
@@ -164,19 +165,22 @@ struct MindBoard:View {
     var body:some View {
         VStack(spacing:0) {
             header.padding(9)
-            if let id = wireID,let f = tree.format(id),!dataOpen {
-                WireBar(owner:self,id:id,format:f,requestFocus:focusLabel).id(id)
-            } else if linking != nil {
-                HStack { Text("请单击另一个节点建立关联，Esc 取消").foregroundStyle(.secondary)
-                    Button("取消关联") { linking = nil }
-                }.padding(5)
-            }
             Divider()
             HStack(spacing:0) {
                 GeometryReader { geo in
                     NativeMindPanel(owner:self,size:geo.size)
                         .disabled(dataOpen)
                 }.background(Color(nsColor:.underPageBackgroundColor))
+                .overlay(alignment:wireBarBottom ? .bottom : .top) {
+                    if let id = wireID,let f = tree.format(id),!dataOpen {
+                        WireBar(owner:self,id:id,format:f,requestFocus:focusLabel).id(id)
+                            .padding(6).shadow(radius:2)
+                    } else if linking != nil {
+                        HStack { Text("请单击另一个节点建立关联，Esc 取消")
+                            Button("取消关联") { linking = nil }
+                        }.padding(6).background(.regularMaterial,in:RoundedRectangle(cornerRadius:8)).padding(5)
+                    }
+                }
                 if dataOpen {
                     Divider()
                     VStack(alignment:.leading) {
@@ -192,7 +196,8 @@ struct MindBoard:View {
             }
             Divider()
             HStack {
-                if message.isEmpty {
+                if wireID != nil { Text("拖动蓝色控制点调整路径 · 双击连线还原路径 · 右键编辑关系文字 · Esc 退出") }
+                else if message.isEmpty {
                     Text("双击改名或新建 · Tab 子级 · 回车同级 · 轻按空格折叠 · 按住空格拖动画布 · 捏合缩放")
                 } else { Text(message).foregroundStyle(.red) }
                 Spacer()
