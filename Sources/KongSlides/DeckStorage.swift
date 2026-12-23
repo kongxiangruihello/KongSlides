@@ -42,10 +42,19 @@ struct DeckStorage {
         guard LargeMedia.digest(data) == key else { throw CocoaError(.fileReadCorruptFile) }
         return data
     }
+    private func blobMatchesSize(_ key: String, expectedSize: Int) -> Bool {
+        guard let url = try? path(key),
+              let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.fileSize == expectedSize else { return false }
+        return true
+    }
     private func store(_ data: Data) throws -> String {
         let key = LargeMedia.digest(data)
         let url = try path(key)
-        if !FileManager.default.fileExists(atPath: url.path) {
+        let intact = blobMatchesSize(key, expectedSize: data.count) &&
+            (try? Data(contentsOf: url, options: .mappedIfSafe)) == data
+        if !intact {
             try data.write(to: url, options: .atomic)
         }
         return key
@@ -53,7 +62,7 @@ struct DeckStorage {
 
     // Accessed only by the recovery serial queue. Dropped with its document.
     final class Revision: @unchecked Sendable {
-        var pages = [UUID: (slide: Slide, key: String, assets: Set<String>)]()
+        var pages = [UUID: (slide: Slide, key: String, size: Int, assets: [String: Int])]()
         var images = [UUID: (data: Data, key: String)]()
     }
 
@@ -63,10 +72,10 @@ struct DeckStorage {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var assets = Set<String>()
-        var referenced = Set<String>()
+        var referenced = [String: Int]()
         encoder.dataEncodingStrategy = .custom { data, target in
             let key = try store(data)
-            referenced.insert(key)
+            referenced[key] = data.count
             var value = target.singleValueContainer()
             try value.encode(key)
         }
@@ -79,7 +88,7 @@ struct DeckStorage {
             try Task.checkCancellation()
             let hash: String
             if let previous = revision?.images[id], previous.data == data,
-               fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path) {
+               blobMatchesSize(previous.key, expectedSize: data.count) {
                 hash = previous.key
             } else { hash = try store(data) }
             next.images[id] = (data, hash)
@@ -88,7 +97,7 @@ struct DeckStorage {
         }
         header.images = [:]
         let meta = try store(encoder.encode(header))
-        assets.formUnion(referenced)
+        assets.formUnion(referenced.keys)
         var pages = [String]()
         // Immutable PPTX caches do not need one file per slide. Recovery still
         // stores individual pages for incremental writes and old snapshots.
@@ -96,26 +105,27 @@ struct DeckStorage {
         if grouped {
             for start in stride(from: 0, to: slides.count, by: 64) {
                 try Task.checkCancellation()
-                referenced = []
+                referenced = [:]
                 let end = min(slides.count, start + 64)
                 pages.append(try store(encoder.encode(Array(slides[start..<end]))))
-                assets.formUnion(referenced)
+                assets.formUnion(referenced.keys)
             }
         } else {
             for page in slides {
                 try Task.checkCancellation()
                 if let previous = revision?.pages[page.id], previous.slide == page,
-                   fm.fileExists(atPath: folder.appendingPathComponent(previous.key).path),
-                   previous.assets.allSatisfy({ fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                   blobMatchesSize(previous.key, expectedSize: previous.size),
+                   previous.assets.allSatisfy({ blobMatchesSize($0.key, expectedSize: $0.value) }) {
                     next.pages[page.id] = previous
                     pages.append(previous.key)
-                    assets.formUnion(previous.assets)
+                    assets.formUnion(previous.assets.keys)
                 } else {
-                    referenced = []
-                    let key = try store(encoder.encode(page))
-                    next.pages[page.id] = (page, key, referenced)
+                    referenced = [:]
+                    let encoded = try encoder.encode(page)
+                    let key = try store(encoded)
+                    next.pages[page.id] = (page, key, encoded.count, referenced)
                     pages.append(key)
-                    assets.formUnion(referenced)
+                    assets.formUnion(referenced.keys)
                 }
             }
         }

@@ -93,6 +93,17 @@ final class CompatibilityRecoveryTests: XCTestCase {
         XCTAssertEqual(object.textRuns?.map(\.length), [4, 1])
     }
 
+    func testReplacingTextDoesNotInheritAdjacentLeftRun() {
+        var object = SlideObject(text: "abc", textRuns: [
+            SlideTextRun(start: 1, length: 1, size: 24, bold: true, color: "CC0000")
+        ])
+        object.replaceText(with: "abx")
+        XCTAssertTrue(object.validTextRuns)
+        XCTAssertEqual(object.textRuns, [
+            SlideTextRun(start: 1, length: 1, size: 24, bold: true, color: "CC0000")
+        ])
+    }
+
     func testToolbarStylesRoundTripThroughNativeAndPowerPoint() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

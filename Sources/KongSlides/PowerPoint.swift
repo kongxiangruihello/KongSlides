@@ -28,26 +28,36 @@ enum PowerPoint {
     }
 
     static func write(_ deck: Deck, to destination: URL) throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let package = directory.appendingPathComponent("package")
-        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        try fm.createDirectory(at: package, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
         for part in try parts(for: deck.validated()) {
             let url = package.appendingPathComponent(part.path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try part.data.write(to: url)
         }
-        let archive = directory.appendingPathComponent("export.pptx")
+        let replacement = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                     appropriateFor: destination, create: true)
+        defer { try? fm.removeItem(at: replacement) }
+        let archive = replacement.appendingPathComponent("export.pptx")
         let zip = Process()
         zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         zip.currentDirectoryURL = package
-        zip.arguments = ["-q", "-X", "-D", "-n", ".mp4:.mov:.m4v", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
+        zip.arguments = ["-q", "-X", "-D", "-n", ".mp4:.mov:.m4v:.mp3:.m4a", "-r", archive.path, "[Content_Types].xml", "_rels", "ppt"]
         zip.standardOutput = FileHandle.nullDevice
         zip.standardError = FileHandle.nullDevice
         try zip.run()
         zip.waitUntilExit()
         guard zip.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
-        try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
+            guard !isDirectory.boolValue else { throw CocoaError(.fileWriteFileExists) }
+            _ = try fm.replaceItemAt(destination, withItemAt: archive)
+        } else {
+            try fm.moveItem(at: archive, to: destination)
+        }
     }
 
     private static func parts(for deck: Deck) -> [Part] {

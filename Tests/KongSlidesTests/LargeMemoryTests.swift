@@ -43,6 +43,27 @@ final class LargeMemoryTests:XCTestCase {
         XCTAssertThrowsError(try RecoveryFiles.read(entry))
         XCTAssertEqual(try RecoveryFiles.previous(entry),a)
     }
+    func testRecoveryRepairsCorruptBlob() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let imageID = UUID()
+        let image = Data([1,2,3,4,5,6,7,8])
+        let deck = Deck(slides:[Slide(speakerNotes:"完整页面",objects:[SlideObject(kind:.image,imageID:imageID)])],images:[imageID:image])
+        let store = DeckStorage(folder:folder)
+        let revision = DeckStorage.Revision()
+        try store.write(deck,revision:revision)
+        let blob = folder.appendingPathComponent(LargeMedia.digest(image))
+        // Truncate the blob: incremental write with Revision must detect the size mismatch and rewrite it.
+        try Data([0]).write(to:blob,options:.atomic)
+        XCTAssertThrowsError(try store.load())
+        try store.write(deck,revision:revision)
+        XCTAssertEqual(try store.load(),deck)
+        // Flip a byte while preserving file size: store() without Revision reuse must also detect and repair it.
+        try Data([9,2,3,4,5,6,7,8]).write(to:blob,options:.atomic)
+        XCTAssertThrowsError(try store.load())
+        try store.write(deck)
+        XCTAssertEqual(try store.load(),deck)
+    }
     func testBlockBudget() {
         XCTAssertEqual(NativeBlocks.budget(available:200*NativeBlocks.mb),0)
         XCTAssertGreaterThanOrEqual(NativeBlocks.budget(available:12*1024*NativeBlocks.mb),2540*NativeBlocks.mb)

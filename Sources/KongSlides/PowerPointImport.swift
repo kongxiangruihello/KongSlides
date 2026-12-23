@@ -41,9 +41,10 @@ final class SlideBatch: @unchecked Sendable {
     let zip: PowerPointZipIndex
     let stop: ImportStop
     private let lock = NSLock()
-    let images = NSLock()
+    private let movieLock = NSLock()
     private var allowance: ImportAllowance
     private var fingerprints: [SHA256.Digest: UUID] = [:]
+    private var movies: [String: Data?] = [:]
     private var completed = 0
     private var results: [Int:PowerPoint.ImportedDeck] = [:]
     private var failure: Error?
@@ -64,6 +65,14 @@ final class SlideBatch: @unchecked Sendable {
             let id = UUID()
             fingerprints[digest] = id
             return id
+        }
+    }
+    func movie(_ path: String, load: () throws -> Data?) throws -> Data? {
+        try movieLock.withLock {
+            if let cached = movies[path] { return cached }
+            let data = try load()
+            movies[path] = data
+            return data
         }
     }
     func advance(_ total:Int,_ progress:((Int,Int)->Void)?) {
@@ -126,9 +135,7 @@ extension PowerPoint {
                 do {
                     let result = try read(url,fontAvailable:fontAvailable,progress:progress,
                         preferredIndex:first,firstPage:range.contains(first) ? firstPage : nil,
-                        batch:group,pages:range,prepareImage:{ bytes in
-                            group.images.withLock { prepareImage(bytes) }
-                        })
+                        batch:group,pages:range,prepareImage:prepareImage)
                     group.save(i,result)
                 } catch { group.fail(error) }
             }
@@ -727,7 +734,14 @@ private final class PresentationArchive {
 
     func movie(_ path: String) throws -> Data? {
         if let cached = movies[path] { return cached }
-        let data = try part(path, maximum: SlideMovie.maxBytes, video: true).map { try LargeMedia.fileBacked($0) }
+        let data: Data?
+        if let batch {
+            data = try batch.movie(path) {
+                try part(path, maximum: SlideMovie.maxBytes, video: true).map { try LargeMedia.fileBacked($0) }
+            }
+        } else {
+            data = try part(path, maximum: SlideMovie.maxBytes, video: true).map { try LargeMedia.fileBacked($0) }
+        }
         movies[path] = data
         return data
     }
