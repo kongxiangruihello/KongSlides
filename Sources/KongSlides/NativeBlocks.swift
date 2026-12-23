@@ -14,6 +14,7 @@ final class NativeBlockInput:@unchecked Sendable {
         handle = h; count = size
     }
     static func window(_ fd:Int32,_ range:Range<Int>) throws -> Data {
+        if range.isEmpty { return Data() }
         let page = Int(getpagesize())
         let delta = range.lowerBound % page
         let length = range.count+delta

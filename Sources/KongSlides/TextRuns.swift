@@ -211,7 +211,7 @@ extension SlideObject {
         let oldEnd = text.utf16.count - suffix
         let newEnd = value.utf16.count - suffix
         let delta = newEnd - oldEnd
-        let anchor = textRuns.last(where: { $0.start < start && $0.end >= start })
+        let anchor = (oldEnd == start ? textRuns.last(where: { $0.start < start && $0.end >= start }) : nil)
             ?? textRuns.first(where: { $0.start <= start && $0.end > start })
         var result: [SlideTextRun] = []
         func append(_ style: SlideTextRun, _ start: Int, _ end: Int) {

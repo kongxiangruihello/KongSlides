@@ -20,7 +20,37 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        editor.session.confirmReplacement() ? .terminateNow : .terminateCancel
+        guard let window = editor.window else {
+            guard editor.session.confirmReplacement() else {
+                // A cancelled quit must not leave "退出并安装" armed for a later, unrelated ⌘Q.
+                SoftwareUpdate.shared.revokeInstallAuthorization()
+                return .terminateCancel
+            }
+            return .terminateNow
+        }
+        var deferTermination = false
+        let identity = editor.session.identity
+        let canTerminateNow = editor.session.confirmReplacement {
+            deferTermination = true
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, editor.session.identity == identity else {
+                    SoftwareUpdate.shared.revokeInstallAuthorization()
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                await editor.session.requestSave(asCopy: false, in: window)
+                let ok = editor.session.identity == identity && !editor.session.isEdited &&
+                    !editor.session.opening && !editor.session.saving
+                if !ok { SoftwareUpdate.shared.revokeInstallAuthorization() }
+                NSApp.reply(toApplicationShouldTerminate: ok)
+            }
+        }
+        if deferTermination { return .terminateLater }
+        if !canTerminateNow {
+            SoftwareUpdate.shared.revokeInstallAuthorization()
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -215,6 +245,11 @@ final class SoftwareUpdate {
         guard prompt.runModal() == .alertFirstButtonReturn else { return }
         staged?.installAuthorized = true
         NSApp.terminate(nil)
+    }
+
+    /// Called when a quit is cancelled; the user has to choose "退出并安装" again.
+    func revokeInstallAuthorization() {
+        staged?.installAuthorized = false
     }
 
     func finishQuitting() {

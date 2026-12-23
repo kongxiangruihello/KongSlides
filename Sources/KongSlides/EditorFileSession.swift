@@ -455,7 +455,10 @@ final class EditorFileSession {
             destination = fileURL
         } else {
             let panel = makeSavePanel()
-            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            saveDialogOpen = true
+            let response = panel.runModal()
+            saveDialogOpen = false
+            guard response == .OK, let url = panel.url else { return false }
             destination = url
         }
 
@@ -467,6 +470,8 @@ final class EditorFileSession {
                 if asCopy { throw NativeDocumentChanged.externalModification }
                 return resolveSaveConflict(destination)
             }
+            saving = true
+            defer { saving = false }
             try document.writeNative(to: destination)
             completeSave(to: destination, deck: document.deck, stamp: NativeDocumentStamp(at: destination))
             return true
@@ -632,7 +637,10 @@ final class EditorFileSession {
     }
 
     private func resolveSaveConflict(_ url: URL) -> Bool {
-        switch makeSaveConflictAlert().runModal() {
+        saveDialogOpen = true
+        let response = makeSaveConflictAlert().runModal()
+        saveDialogOpen = false
+        switch response {
         case .alertFirstButtonReturn: return save(asCopy: true)
         case .alertThirdButtonReturn: open(url, discardEditsToReload: true); return false
         default: return false
@@ -663,7 +671,10 @@ final class EditorFileSession {
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "不保存")
-        switch alert.runModal() {
+        saveDialogOpen = true
+        let response = alert.runModal()
+        saveDialogOpen = false
+        switch response {
         case .alertFirstButtonReturn:
             if let saveBeforeClosing { saveBeforeClosing(); return false }
             return save()
