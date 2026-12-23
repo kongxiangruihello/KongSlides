@@ -3306,7 +3306,7 @@ extension PowerPoint {
                               parallelOpen: ImportStop? = nil, imageTime: ((Double) -> Void)? = nil,
                               progress: ((Int, Int) -> Void)? = nil) throws -> ImportedDeck {
         let timingLock = NSLock()
-        try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, preferredIndex: preferredIndex, firstPage: firstPage, parallelOpen: parallelOpen) { data in
+        return try read(url, fontAvailable: { SlideFonts.named($0, size: 12) != nil }, progress: progress, coverOnly: coverOnly, preferredIndex: preferredIndex, firstPage: firstPage, parallelOpen: parallelOpen) { data in
             let start = OpenTiming.now
             defer {
                 let elapsed = OpenTiming.now - start
