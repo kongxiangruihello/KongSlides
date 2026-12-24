@@ -62,8 +62,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_1402:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release KongSlides 1.4.2') || contains(github.event.head_commit.message, 'release-1.4.2'))) || github.event_name == 'workflow_dispatch')
+  publish_1403:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release KongSlides 1.4.3') || contains(github.event.head_commit.message, 'release-1.4.3'))) || github.event_name == 'workflow_dispatch')
     needs: windows_pptx
     permissions:
       contents: write
@@ -81,19 +81,19 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.4.2" and p["CFBundleVersion"]=="69" and "NSMicrophoneUsageDescription" not in p'
-          mv KongSlides-macOS-preview.zip KongSlides-1.4.2-macOS-preview.zip
-          if gh release view v1.4.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.4.3" and p["CFBundleVersion"]=="70" and "NSMicrophoneUsageDescription" not in p'
+          mv KongSlides-macOS-preview.zip KongSlides-1.4.3-macOS-preview.zip
+          if gh release view v1.4.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v1.4.2 KongSlides-1.4.2-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.4.2' --notes '优化退出与保存流程稳定性，增强自动恢复分块自愈能力，改进大型 PPTX 并行导入与导出效率。Apple 芯片，macOS 15 及以上。'
+            gh release create v1.4.3 KongSlides-1.4.3-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.4.3' --notes '打磨画布原地文字编辑：支持点击定位光标、垂直居中零跳动、8 控制点拉宽折行与高度自适应、PowerPoint 风格智能列表升降级与自动建表、原生格式菜单快捷键及即选即刷格式刷。Apple 芯片，macOS 15 及以上。'
           fi
-          gh release view v1.4.2 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v1.4.2 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.4.2-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
-          local_hash=$(sha256sum KongSlides-1.4.2-macOS-preview.zip | cut -d ' ' -f1)
+          gh release view v1.4.3 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v1.4.3 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.4.3-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
+          local_hash=$(sha256sum KongSlides-1.4.3-macOS-preview.zip | cut -d ' ' -f1)
           for delay in 0 5 10 20 30 45; do
             sleep "$delay"
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.4.2" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.4.2/KongSlides-1.4.2-macOS-preview.zip"))'; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.4.3" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.4.3/KongSlides-1.4.3-macOS-preview.zip"))'; then
               echo "Verified app update URL and SHA-256: $local_hash"
               exit 0
             fi

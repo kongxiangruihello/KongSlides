@@ -39,6 +39,25 @@ final class EditingOperationsTests: XCTestCase {
         XCTAssertEqual(text, CGRect(x: 40, y: 50, width: 160, height: 110))
     }
 
+    func testEightHandleResizeAndFittedTextHeight() {
+        let frame = CGRect(x: 40, y: 50, width: 200, height: 80)
+        XCTAssertEqual(ResizeHandle.active(proportional: true).count, 4)
+        XCTAssertEqual(ResizeHandle.active(proportional: false).count, 8)
+        XCTAssertEqual(ResizeHandle.right.resized(frame, translation: CGSize(width: 60, height: 25), proportional: false),
+                       CGRect(x: 40, y: 50, width: 260, height: 80))
+        XCTAssertEqual(ResizeHandle.left.resized(frame, translation: CGSize(width: -30, height: 25), proportional: false),
+                       CGRect(x: 10, y: 50, width: 230, height: 80))
+        XCTAssertEqual(ResizeHandle.bottom.resized(frame, translation: CGSize(width: 45, height: 40), proportional: false),
+                       CGRect(x: 40, y: 50, width: 200, height: 120))
+        XCTAssertEqual(ResizeHandle.top.resized(frame, translation: CGSize(width: 45, height: -20), proportional: false),
+                       CGRect(x: 40, y: 30, width: 200, height: 100))
+
+        var cramped = SlideObject(width: 240, height: 36, text: "第一行讲义内容\n第二行讲义内容\n第三行讲义内容\n", fontSize: 28)
+        XCTAssertTrue(SlideText.isClipped(cramped))
+        cramped.height = SlideText.fittedHeight(for: cramped)
+        XCTAssertFalse(SlideText.isClipped(cramped))
+    }
+
     func testPictureFillUsesCenteredCropAndMapsToTheFrame() {
         let area = PictureCrop.filling(image: CGSize(width: 400, height: 100),
                                       frame: CGSize(width: 200, height: 100))

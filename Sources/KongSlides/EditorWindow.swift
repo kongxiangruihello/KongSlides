@@ -96,12 +96,35 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         session.pageJumpRequest = UUID()
     }
 
+    @objc private func cut(_ sender: Any?) {
+        if let textEditor = window?.firstResponder as? NSTextView {
+            textEditor.cut(sender)
+        } else if session.screen == .editor {
+            session.cutRequest = UUID()
+        }
+    }
+
+    @objc private func copy(_ sender: Any?) {
+        if let textEditor = window?.firstResponder as? NSTextView {
+            textEditor.copy(sender)
+        } else if session.screen == .editor {
+            session.copyRequest = UUID()
+        }
+    }
+
     @objc private func paste(_ sender: Any?) {
         if let textEditor = window?.firstResponder as? NSTextView {
             textEditor.paste(sender)
         } else if session.screen == .editor {
             session.pasteRequest = UUID()
         }
+    }
+
+    @objc private func applyTextFormat(_ item: NSMenuItem) {
+        guard window?.isKeyWindow == true, window?.attachedSheet == nil, NSApp.modalWindow == nil,
+              session.screen == .editor,
+              let action = item.representedObject as? EditorFileSession.TextFormatAction else { return }
+        session.textFormatRequest = .init(action: action)
     }
 
     @objc private func save(_ sender: Any?) { requestSave(asCopy: false) }
@@ -186,6 +209,12 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
             return item
         }
 
+        func formatItem(_ menu: NSMenu, _ title: String, _ action: EditorFileSession.TextFormatAction,
+                        _ key: String = "", modifiers: NSEvent.ModifierFlags = .command) {
+            let entry = item(menu, title, #selector(applyTextFormat(_:)), key, target: self, modifiers: modifiers)
+            entry.representedObject = action
+        }
+
         let application = addMenu("KongSlides")
         item(application, "关于 KongSlides", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         item(application, "检查更新…", #selector(checkForUpdates(_:)), target: self)
@@ -214,8 +243,8 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         item(edit, "撤销", #selector(undo(_:)), "z", target: self)
         item(edit, "重做", #selector(redo(_:)), "z", target: self, modifiers: [.command, .shift])
         edit.addItem(.separator())
-        item(edit, "剪切", #selector(NSText.cut(_:)), "x")
-        item(edit, "复制", #selector(NSText.copy(_:)), "c")
+        item(edit, "剪切", #selector(cut(_:)), "x", target: self)
+        item(edit, "复制", #selector(copy(_:)), "c", target: self)
         item(edit, "粘贴", #selector(paste(_:)), "v", target: self)
         item(edit, "全选", #selector(NSText.selectAll(_:)), "a")
 
@@ -225,6 +254,33 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         edit.items.last?.tag = 1
         item(edit, "查找上一页", #selector(findInSlides(_:)), "g", target: self, modifiers: [.command, .shift])
         edit.items.last?.tag = -1
+
+        let format = addMenu("格式")
+        formatItem(format, "粗体", .bold, "b")
+        formatItem(format, "斜体", .italic, "i")
+        formatItem(format, "下划线", .underline, "u")
+        formatItem(format, "删除线", .strikethrough, "x", modifiers: [.command, .shift])
+        formatItem(format, "上标", .superscript, "=", modifiers: [.command, .control])
+        formatItem(format, "下标", .subscriptText, "-", modifiers: [.command, .control])
+        format.addItem(.separator())
+        formatItem(format, "增大字号", .largerSize, ".", modifiers: [.command, .shift])
+        formatItem(format, "减小字号", .smallerSize, ",", modifiers: [.command, .shift])
+        formatItem(format, "清除文字格式", .clearFormatting, "\\")
+        format.addItem(.separator())
+        formatItem(format, "项目符号", .bulletList, "8", modifiers: [.command, .shift])
+        formatItem(format, "编号列表", .numberedList, "7", modifiers: [.command, .shift])
+        formatItem(format, "增加缩进", .increaseIndent, "]", modifiers: [.command, .option])
+        formatItem(format, "减少缩进", .decreaseIndent, "[", modifiers: [.command, .option])
+        format.addItem(.separator())
+        formatItem(format, "左对齐", .alignLeft, "l", modifiers: [.command, .shift])
+        formatItem(format, "居中", .alignCenter, "e", modifiers: [.command, .shift])
+        formatItem(format, "右对齐", .alignRight, "r", modifiers: [.command, .shift])
+        formatItem(format, "两端对齐", .alignJustified, "j", modifiers: [.command, .shift])
+        format.addItem(.separator())
+        formatItem(format, "复制文字格式", .copyFormat, "c", modifiers: [.command, .option])
+        formatItem(format, "粘贴文字格式", .pasteFormat, "v", modifiers: [.command, .option])
+        format.addItem(.separator())
+        formatItem(format, "自适应文字高度", .autoFitHeight)
 
         let navigation = addMenu("导航")
         item(navigation, "返回首页", #selector(showHome(_:)), "1", target: self,

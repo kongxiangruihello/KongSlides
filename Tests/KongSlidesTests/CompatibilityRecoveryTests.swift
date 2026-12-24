@@ -145,4 +145,86 @@ final class CompatibilityRecoveryTests: XCTestCase {
         XCTAssertEqual(imported.paragraphStyles.first, object.paragraphStyles.first)
         XCTAssertNil(imported.formattingStyles(in: [0..<1]).first?.characterStyle)
     }
+
+    func testPowerPointSmartListEditingFlow() {
+        // Auto-list from "- " prefix
+        var bullets = SlideObject(text: "- 导论", fontSize: 20)
+        XCTAssertEqual(bullets.applyAutoListPrefix(at: 2), 0)
+        XCTAssertEqual(bullets.text, "导论")
+        XCTAssertEqual(bullets.paragraphStyles.map { $0.bullet?.marker }, ["•"])
+
+        // Multi-level indent cycles bullet markers • -> ◦ -> ▪ and outdents back
+        bullets.replaceText(with: "导论\n子要点\n")
+        XCTAssertEqual(bullets.paragraphStyles.map { $0.bullet?.marker }, ["•", "•", "•"])
+        bullets.indentParagraphs(in: [3..<3], increase: true)
+        XCTAssertEqual(bullets.paragraphStyles[1].bullet, .symbol("◦"))
+        XCTAssertEqual(bullets.paragraphStyles[1].level, 1)
+
+        // Empty list Return: nested item outdents first, second Return exits list
+        bullets.indentParagraphs(in: [7..<7], increase: true)
+        XCTAssertEqual(bullets.paragraphStyles[2].level, 1)
+        XCTAssertTrue(bullets.handleEmptyListReturn(at: 7))
+        XCTAssertNil(bullets.paragraphStyles[2].level)
+        XCTAssertEqual(bullets.paragraphStyles[2].bullet, .symbol("•"))
+        XCTAssertTrue(bullets.handleEmptyListReturn(at: 7))
+        XCTAssertNil(bullets.paragraphStyles[2].bullet)
+        XCTAssertEqual(bullets.paragraphStyles[2].left, 0)
+
+        // Line-start Backspace on a list item removes bullet before merging lines
+        XCTAssertFalse(bullets.handleListBackspaceAtLineStart(at: 1))
+        XCTAssertTrue(bullets.handleListBackspaceAtLineStart(at: 0))
+        XCTAssertNil(bullets.paragraphStyles[0].bullet)
+
+        // Auto-list numbered prefixes "1. ", "1) ", "(1) "
+        var numbered = SlideObject(text: "1. 第一章\n1) 括号项\n(2) 双括号", fontSize: 20)
+        XCTAssertEqual(numbered.applyAutoListPrefix(at: 3), 0)
+        XCTAssertEqual(numbered.text, "第一章\n1) 括号项\n(2) 双括号")
+        XCTAssertEqual(numbered.paragraphStyles[0].bullet?.marker, "1.")
+        XCTAssertEqual(numbered.applyAutoListPrefix(at: 7), 4)
+        XCTAssertEqual(numbered.paragraphStyles[1].bullet?.marker, "1)")
+        XCTAssertEqual(numbered.applyAutoListPrefix(at: 12), 8)
+        XCTAssertEqual(numbered.paragraphStyles[2].bullet?.marker, "(2)")
+    }
+
+    func testCaretStyleTypingOverrideFontLadderAndClearFormatting() {
+        var object = SlideObject(text: "标题\n正文", fontSize: 20)
+        object.formatCharacters(in: [0..<2]) {
+            $0.size = 36
+            $0.bold = true
+            $0.color = "D62637"
+        }
+        // Caret at end of line 1 reads 36pt Bold Red; caret at start of line 2 reads 20pt Regular Ink
+        XCTAssertEqual(object.caretTextStyle(at: 2).size, 36)
+        XCTAssertTrue(object.caretTextStyle(at: 2).bold)
+        XCTAssertEqual(object.caretTextStyle(at: 3).size, 20)
+        XCTAssertFalse(object.caretTextStyle(at: 3).bold)
+
+        // Typing with a pending typingStyle on an unstyled box creates a targeted run
+        var plain = SlideObject(text: "讲义", fontSize: 20)
+        var pending = plain.baseTextStyle
+        pending.bold = true
+        pending.color = "2257BC"
+        plain.replaceText(with: "讲义重点", typingStyle: pending)
+        XCTAssertTrue(plain.validTextRuns)
+        XCTAssertEqual(plain.textRuns?.count, 1)
+        XCTAssertEqual(plain.textRuns?.first?.start, 2)
+        XCTAssertEqual(plain.textRuns?.first?.length, 2)
+        XCTAssertEqual(plain.textRuns?.first?.bold, true)
+
+        // Typing with baseTextStyle inside a bold run splits the bold run cleanly
+        plain.replaceText(with: "讲义重点a", typingStyle: plain.baseTextStyle)
+        XCTAssertTrue(plain.validTextRuns)
+        XCTAssertEqual(plain.formattingStyles(in: [4..<5]).first?.bold, false)
+
+        // Font ladder stepping and non-destructive clear formatting (preserves 20pt base fontSize)
+        object.stepFontSize(in: [0..<5], increase: true)
+        XCTAssertEqual(object.formattingStyles(in: [0..<2]).first?.size, 40)
+        XCTAssertEqual(object.formattingStyles(in: [3..<5]).first?.size, 24)
+        object.clearCharacterFormatting(in: [0..<2])
+        XCTAssertEqual(object.formattingStyles(in: [0..<2]).first?.size, 20)
+        XCTAssertEqual(object.formattingStyles(in: [0..<2]).first?.bold, false)
+        object.clearCharacterFormatting(in: [])
+        XCTAssertEqual(object.fontSize, 20)
+        XCTAssertNil(object.textRuns)
+    }
 }

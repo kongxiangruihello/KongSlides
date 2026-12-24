@@ -23,10 +23,15 @@ struct EditorPanelCloseButton: View {
 struct EditorFormattingToolbar: View {
     let object: SlideObject?
     let ranges: [Range<Int>]
+    var typingStyle: SlideTextRun? = nil
     let insertTextBox: () -> Void
     let update: ((inout SlideObject) -> Void) -> Void
+    var formatCharacters: (((inout SlideTextRun) -> Void) -> Void)? = nil
+    var stepSize: ((Bool) -> Void)? = nil
+    var clearStyle: (() -> Void)? = nil
     let editingText: Bool
     let paintReady: Bool
+    var paintLocked: Bool = false
     let paint: () -> Void
     @AppStorage("formatToolbarOrder") private var storedOrder = ""
     @AppStorage("formatToolbarOverflow") private var storedOverflow = ""
@@ -35,9 +40,19 @@ struct EditorFormattingToolbar: View {
     @State private var paragraphTarget: ParagraphTarget?
     @State private var sizeInput = ""
 
-    private let sizes: [Double] = [8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 60, 72, 96]
+    private let sizes: [Double] = [8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
     private var textRanges: [Range<Int>] { ranges.filter { !$0.isEmpty } }
-    private var styles: [SlideTextRun] { object?.formattingStyles(in: textRanges) ?? [] }
+    private var caretOffset: Int? {
+        guard editingText, textRanges.isEmpty else { return nil }
+        return ranges.first?.lowerBound
+    }
+    private var styles: [SlideTextRun] {
+        guard let object else { return [] }
+        if !textRanges.isEmpty { return object.formattingStyles(in: textRanges) }
+        if let typingStyle { return [typingStyle] }
+        if let caretOffset { return [object.caretTextStyle(at: caretOffset)] }
+        return object.formattingStyles(in: [])
+    }
     private var primary: SlideTextRun? { styles.first }
     private var size: Double { primary?.size ?? object?.fontSize ?? 36 }
     private var font: String? { primary?.usesSystemFont == true ? nil : primary?.fontName ?? object?.textLayout?.fontName }
@@ -119,15 +134,15 @@ struct EditorFormattingToolbar: View {
             .accessibilityIdentifier("edit-paragraph")
             if paintReady || object != nil { Spacer(minLength: 6) }
             if paintReady {
-                Label("选择目标后应用", systemImage: "paintbrush.fill")
+                Label(paintLocked ? "连续格式刷" : "点击或选字应用", systemImage: "paintbrush.fill")
                     .foregroundStyle(Color.accentColor)
-                    .help("选择目标文字后点击应用，或按 Esc 退出。")
+                    .help("点击目标文本框或拖选文字即可自动应用格式（按 Esc 或再次点击退出）。")
                     .lineLimit(1)
-                Button("应用", action: paint).disabled(object == nil)
+                Button("退出", action: paint)
             } else if let object {
-                let scope = !textRanges.isEmpty ? "所选文字" : editingText ? "当前段落" : "整个文本框"
+                let scope = !textRanges.isEmpty ? "所选文字" : editingText ? (typingStyle != nil ? "新输入文字" : "光标处") : "整个文本框"
                 Text(scope).font(.caption).foregroundStyle(.secondary)
-                    .help(editingText && textRanges.isEmpty ? "列表与对齐作用于当前段落；字体格式作用于整个文本框。" : object.label)
+                    .help(editingText && textRanges.isEmpty ? "字体格式将用于新输入文字；列表与对齐作用于当前段落。" : object.label)
                     .fixedSize().accessibilityIdentifier("formatting-scope")
             }
             if !deferred.isEmpty {
@@ -158,31 +173,31 @@ struct EditorFormattingToolbar: View {
                 switch item {
                 case .insert: EmptyView()
                 case .bullets:
-                    tool("项目符号", icon: "list.bullet", active: selectedBullets(numbered: false)) { bullets(numbered: false) }
+                    tool("项目符号（⌘⇧8）", icon: "list.bullet", active: selectedBullets(numbered: false)) { bullets(numbered: false) }
                 case .numbers:
-                    tool("编号", icon: "list.number", active: selectedBullets(numbered: true)) { bullets(numbered: true) }
+                    tool("编号（⌘⇧7）", icon: "list.number", active: selectedBullets(numbered: true)) { bullets(numbered: true) }
                 case .font:
                     fontMenu(compact: compact)
                 case .size:
                     sizeMenu
                     if !compact {
-                    tool("增大字号", icon: "textformat.size.larger") { changeSize(by: true) }
-                    tool("减小字号", icon: "textformat.size.smaller") { changeSize(by: false) }
-                    tool("清除文字格式", icon: "eraser") { clearFormatting() }
+                    tool("增大字号（⌘⇧.）", icon: "textformat.size.larger") { changeSize(by: true) }
+                    tool("减小字号（⌘⇧,）", icon: "textformat.size.smaller") { changeSize(by: false) }
+                    tool("清除文字格式（⌘\\）", icon: "eraser") { clearFormatting() }
                     }
                 case .emphasis:
-                    tool("粗体", icon: "bold", active: isActive { $0.bold }) {
+                    tool("粗体（⌘B）", icon: "bold", active: isActive { $0.bold }) {
                         let value = !isActive { $0.bold }
                         format { $0.bold = value }
                     }
-                    tool("斜体", icon: "italic", active: characterActive(\.italic)) { toggle(\.italic) }
-                    tool("下划线", icon: "underline", active: characterActive(\.underline)) { toggle(\.underline) }
-                    tool("删除线", icon: "strikethrough", active: characterActive(\.strikethrough)) { toggle(\.strikethrough) }
-                    tool("上标", icon: "textformat.superscript", active: isActive { $0.baseline > 0 }) {
+                    tool("斜体（⌘I）", icon: "italic", active: characterActive(\.italic)) { toggle(\.italic) }
+                    tool("下划线（⌘U）", icon: "underline", active: characterActive(\.underline)) { toggle(\.underline) }
+                    tool("删除线（⌘⇧X）", icon: "strikethrough", active: characterActive(\.strikethrough)) { toggle(\.strikethrough) }
+                    tool("上标（⌃⌘=）", icon: "textformat.superscript", active: isActive { $0.baseline > 0 }) {
                         let value = isActive { $0.baseline > 0 } ? 0 : 0.3
                         format { $0.baseline = value }
                     }
-                    tool("下标", icon: "textformat.subscript", active: isActive { $0.baseline < 0 }) {
+                    tool("下标（⌃⌘-）", icon: "textformat.subscript", active: isActive { $0.baseline < 0 }) {
                         let value = isActive { $0.baseline < 0 } ? 0 : -0.25
                         format { $0.baseline = value }
                     }
@@ -228,12 +243,12 @@ struct EditorFormattingToolbar: View {
                             Button("清除文字格式", action: clearFormatting)
                         } label: { Label("对齐", systemImage: "text.alignleft") }
                     } else {
-                    tool("减少缩进", icon: "decrease.indent") { indent(by: -16) }
-                    tool("增加缩进", icon: "increase.indent") { indent(by: 16) }
-                    alignment("左对齐", "text.alignleft", .left)
-                    alignment("居中", "text.aligncenter", .center)
-                    alignment("右对齐", "text.alignright", .right)
-                    alignment("两端对齐", "text.justify", .justified)
+                    tool("减少缩进（⇧Tab / ⌥⌘[）", icon: "decrease.indent") { indent(by: -16) }
+                    tool("增加缩进（Tab / ⌥⌘]）", icon: "increase.indent") { indent(by: 16) }
+                    alignment("左对齐（⌘⇧L）", "text.alignleft", .left)
+                    alignment("居中（⌘⇧E）", "text.aligncenter", .center)
+                    alignment("右对齐（⌘⇧R）", "text.alignright", .right)
+                    alignment("两端对齐（⌘⇧J）", "text.justify", .justified)
                     alignment("分散对齐", "text.justify.left", .distributed)
                     compactMenu("行距", icon: "line.3.horizontal.decrease") {
                         lineSpacing("单倍行距", 1)
@@ -243,7 +258,7 @@ struct EditorFormattingToolbar: View {
                     }
                     }
                 case .paint:
-                    tool(paintReady ? "应用格式刷" : "复制文字格式", icon: "paintbrush", active: paintReady, action: paint)
+                    tool(paintReady ? "退出格式刷" : "复制文字格式（⌥⌘C，按住 ⌥ 点击可连续刷多处）", icon: "paintbrush", active: paintReady, action: paint)
                 }
             }.disabled(object == nil)
         }
@@ -344,7 +359,11 @@ struct EditorFormattingToolbar: View {
     }
 
     private func format(_ transform: @escaping (inout SlideTextRun) -> Void) {
-        update { $0.formatCharacters(in: textRanges, transform) }
+        if let formatCharacters {
+            formatCharacters(transform)
+        } else {
+            update { $0.formatCharacters(in: textRanges, transform) }
+        }
     }
 
     private func changeCharacter(_ transform: @escaping (inout SlideCharacterStyle) -> Void) {
@@ -356,7 +375,7 @@ struct EditorFormattingToolbar: View {
     }
 
     private func setFont(_ family: String?) {
-        let useSystem = family == nil && !textRanges.isEmpty && object?.textLayout?.fontName != nil
+        let useSystem = family == nil && (!textRanges.isEmpty || editingText) && object?.textLayout?.fontName != nil
         format {
             $0.fontName = family
             $0.usesSystemFont = useSystem ? true : nil
@@ -364,20 +383,19 @@ struct EditorFormattingToolbar: View {
     }
 
     private func clearFormatting() {
-        format {
-            $0.size = 36
-            $0.bold = false
-            $0.color = Palette.ink
-            $0.fontName = nil
-            $0.usesSystemFont = !textRanges.isEmpty && object?.textLayout?.fontName != nil ? true : nil
-            $0.baseline = 0
-            $0.characterStyle = nil
+        if let clearStyle {
+            clearStyle()
+        } else {
+            update { $0.clearCharacterFormatting(in: textRanges) }
         }
     }
 
     private func changeSize(by increase: Bool) {
-        let step = size < 20 ? 1.0 : 2.0
-        format { $0.size = min(200, max(8, size + (increase ? step : -step))) }
+        if let stepSize {
+            stepSize(increase)
+        } else {
+            update { $0.stepFontSize(in: textRanges, increase: increase) }
+        }
     }
 
     private func spacing(_ title: String, _ value: Double) -> some View {
@@ -393,9 +411,7 @@ struct EditorFormattingToolbar: View {
     }
 
     private func indent(by value: Double) {
-        update { $0.formatParagraphs(in: ranges) { _, paragraph in
-            paragraph.left = min(max(0, (object?.width ?? 720) - 50), max(0, paragraph.left + value))
-        } }
+        update { $0.indentParagraphs(in: ranges, increase: value > 0) }
     }
 
     private func alignment(_ label: String, _ icon: String, _ value: SlideParagraph.Alignment) -> some View {
