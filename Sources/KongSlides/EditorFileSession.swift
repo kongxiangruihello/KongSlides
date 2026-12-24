@@ -70,6 +70,22 @@ final class EditorFileSession {
     var findDirection = 0
     var pageJumpRequest = UUID()
     var pasteRequest = UUID()
+    var cutRequest = UUID()
+    var copyRequest = UUID()
+    enum TextFormatAction: Equatable {
+        case bold, italic, underline, strikethrough, superscript, subscriptText
+        case largerSize, smallerSize, clearFormatting
+        case bulletList, numberedList
+        case alignLeft, alignCenter, alignRight, alignJustified
+        case increaseIndent, decreaseIndent
+        case copyFormat, pasteFormat, autoFitHeight
+    }
+    struct TextFormatRequest: Equatable {
+        let id = UUID()
+        let action: TextFormatAction
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+    var textFormatRequest: TextFormatRequest?
     enum HomeAction { case preflight, rehearsal, classroomPackage, presentCurrent }
     struct HomeActionRequest: Equatable {
         let id = UUID()
@@ -424,6 +440,7 @@ final class EditorFileSession {
         undoManager.removeAllActions()
         findText = ""
         homeAction = nil
+        textFormatRequest = nil
         document = SlidesDocument(deck: deck)
         exportReceipt = nil
         fileURL = url

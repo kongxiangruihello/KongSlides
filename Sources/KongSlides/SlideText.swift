@@ -116,6 +116,31 @@ enum SlideText {
         return best
     }
 
+    static func fittedHeight(for object: SlideObject) -> Double {
+        var sample = object
+        if sample.text.isEmpty || sample.text.hasSuffix("\n") {
+            sample.text += " "
+        }
+        let inset = sample.textLayout?.insets ?? .init()
+        let contentWidth = max(1, sample.width - inset.left - inset.right)
+        let rendered = attributed(sample)
+        let setter = CTFramesetterCreateWithAttributedString(rendered as CFAttributedString)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            setter, CFRange(location: 0, length: 0), nil,
+            CGSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude), nil
+        )
+        var height = max(24, Double(ceil(suggested.height)) + inset.top + inset.bottom + 6)
+        var candidate = object
+        candidate.height = height
+        var steps = 0
+        while steps < 8 && height < 1080 && isClipped(candidate) {
+            height = min(1080, height + 6)
+            candidate.height = height
+            steps += 1
+        }
+        return min(1080, height)
+    }
+
     static func isClipped(_ object: SlideObject) -> Bool {
         if let options = object.typeOptions, options.special {
             return !flow(object, in: CGRect(origin: .zero, size: object.frame.size), options: options, context: nil)

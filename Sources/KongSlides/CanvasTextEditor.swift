@@ -1,8 +1,85 @@
 import AppKit
 import SwiftUI
 
+enum CanvasTextSmartCommand {
+    case emptyListReturn(Int)
+    case listBackspace(Int)
+    case indent([Range<Int>], Bool)
+}
+
 private final class ListTextView: NSTextView {
     var markers: [(offset: Int, text: String, x: CGFloat, attributes: [NSAttributedString.Key: Any])] = []
+    var boxInsets = SlideTextLayout.Insets()
+    var verticalAnchor: String?
+    private var verticalOffset: CGFloat = 0
+    var onSelectionMouseUp: (() -> Void)?
+
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: CGFloat(boxInsets.left), y: CGFloat(boxInsets.top) + verticalOffset)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncContainerGeometry()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        refreshVerticalAnchor()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onSelectionMouseUp?()
+    }
+
+    func syncContainerGeometry() {
+        let contentWidth = max(1, bounds.width - CGFloat(boxInsets.left + boxInsets.right))
+        if let textContainer, abs(textContainer.containerSize.width - contentWidth) > 0.25 {
+            textContainer.containerSize = NSSize(width: contentWidth, height: .greatestFiniteMagnitude)
+        }
+        refreshVerticalAnchor()
+    }
+
+    func refreshVerticalAnchor() {
+        let nextOffset: CGFloat
+        if let anchor = verticalAnchor, (anchor == "ctr" || anchor == "b"),
+           let layoutManager, let textContainer {
+            layoutManager.ensureLayout(for: textContainer)
+            var usedHeight = layoutManager.usedRect(for: textContainer).height
+            if (textStorage?.length ?? 0) == 0 || textStorage?.string.hasSuffix("\n") == true {
+                usedHeight += layoutManager.extraLineFragmentRect.height
+            }
+            let available = max(0, bounds.height - CGFloat(boxInsets.top + boxInsets.bottom))
+            let gap = max(0, available - ceil(usedHeight))
+            nextOffset = anchor == "b" ? gap : gap / 2
+        } else {
+            nextOffset = 0
+        }
+        if abs(nextOffset - verticalOffset) > 0.25 {
+            verticalOffset = nextOffset
+            invalidateTextContainerOrigin()
+            needsDisplay = true
+        }
+    }
+
+    func characterIndex(at viewPoint: CGPoint) -> Int {
+        guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else { return 0 }
+        layoutManager.ensureLayout(for: textContainer)
+        refreshVerticalAnchor()
+        let origin = textContainerOrigin
+        let local = NSPoint(x: max(0, viewPoint.x - origin.x), y: max(0, viewPoint.y - origin.y))
+        var fraction: CGFloat = 0
+        let index = layoutManager.characterIndex(for: local, in: textContainer,
+                                                 fractionOfDistanceBetweenInsertionPoints: &fraction)
+        let source = textStorage.string as NSString
+        guard index < source.length else { return source.length }
+        if fraction >= 0.5 && source.character(at: index) != 10 {
+            let composed = source.rangeOfComposedCharacterSequence(at: index)
+            return min(source.length, NSMaxRange(composed))
+        }
+        return index
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -31,8 +108,14 @@ struct CanvasTextEditor: NSViewRepresentable {
     let object: SlideObject
     let scale: CGFloat
     let selectAll: Bool
-    let edit: (String) -> Void
+    var initialClick: CGPoint? = nil
+    var placeCaretAtEnd: Bool = false
+    var requestedCaret: Int? = nil
+    var typingStyle: SlideTextRun? = nil
+    let edit: (String, Int) -> Void
     let select: ([Range<Int>]) -> Void
+    var smartCommand: (CanvasTextSmartCommand) -> Bool = { _ in false }
+    var selectionMouseUp: () -> Void = {}
     let finish: () -> Void
     var cancel: (() -> Void)? = nil
 
@@ -41,18 +124,30 @@ struct CanvasTextEditor: NSViewRepresentable {
         var updating = false
         var rendered: SlideObject?
         var scale: CGFloat?
+        var appliedCaretRequest: Int?
+        var renderedTypingStyle: SlideTextRun?
 
         init(_ editor: CanvasTextEditor) { self.editor = editor }
 
+        func currentRanges(_ view: NSTextView) -> [Range<Int>] {
+            view.selectedRanges.map(\.rangeValue)
+                .map { $0.location..<NSMaxRange($0) }
+                .sorted { $0.lowerBound < $1.lowerBound }
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !updating, let view = notification.object as? NSTextView else { return }
-            editor.edit(view.string)
+            editor.edit(view.string, view.selectedRange().location)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !updating, let view = notification.object as? NSTextView else { return }
-            editor.select(view.selectedRanges.map(\.rangeValue)
-                .map { $0.location..<NSMaxRange($0) }.sorted { $0.lowerBound < $1.lowerBound })
+            let ranges = currentRanges(view)
+            if ranges.count == 1, let caret = ranges.first, caret.isEmpty, editor.typingStyle == nil {
+                let style = editor.object.caretTextStyle(at: caret.lowerBound)
+                view.typingAttributes = SlideText.editorAttributes(style, fallback: editor.object, scale: editor.scale)
+            }
+            editor.select(ranges)
         }
 
         func textDidEndEditing(_ notification: Notification) {
@@ -61,9 +156,43 @@ struct CanvasTextEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-            (editor.cancel ?? editor.finish)()
-            return true
+            switch selector {
+            case #selector(NSResponder.cancelOperation(_:)):
+                (editor.cancel ?? editor.finish)()
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                guard !NSEvent.modifierFlags.contains(.shift) else { return false }
+                let selected = textView.selectedRange()
+                if selected.length == 0, editor.smartCommand(.emptyListReturn(selected.location)) {
+                    return true
+                }
+                return false
+            case #selector(NSResponder.deleteBackward(_:)):
+                let selected = textView.selectedRange()
+                if selected.length == 0, editor.smartCommand(.listBackspace(selected.location)) {
+                    return true
+                }
+                return false
+            case #selector(NSResponder.insertTab(_:)):
+                let ranges = currentRanges(textView)
+                let selected = textView.selectedRange()
+                let object = editor.object
+                let paragraphs = object.paragraphStyles
+                let inList = object.paragraphIndices(in: ranges).contains {
+                    paragraphs.indices.contains($0) && paragraphs[$0].bullet != nil
+                }
+                let atLineStart = selected.length == 0 &&
+                    object.paragraphLineRanges().contains { $0.range.lowerBound == selected.location }
+                let hasSelection = ranges.contains { !$0.isEmpty }
+                if inList || atLineStart || hasSelection {
+                    return editor.smartCommand(.indent(ranges, true))
+                }
+                return false
+            case #selector(NSResponder.insertBacktab(_:)):
+                return editor.smartCommand(.indent(currentRanges(textView), false))
+            default:
+                return false
+            }
         }
     }
 
@@ -76,7 +205,9 @@ struct CanvasTextEditor: NSViewRepresentable {
         view.isVerticallyResizable = true
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.autoresizingMask = [.width]
-        view.textContainer?.widthTracksTextView = true
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
         scroll.documentView = view
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
@@ -86,12 +217,28 @@ struct CanvasTextEditor: NSViewRepresentable {
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
         view.delegate = context.coordinator
+        view.onSelectionMouseUp = { context.coordinator.editor.selectionMouseUp() }
         view.setAccessibilityLabel("编辑幻灯片文本")
         updateNSView(scroll, context: context)
-        DispatchQueue.main.async { [weak view] in
+        let clickPoint = initialClick
+        let shouldSelectAll = selectAll
+        let caretAtEnd = placeCaretAtEnd
+        DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
             guard let view, let window = view.window else { return }
+            view.syncContainerGeometry()
             window.makeFirstResponder(view)
-            if selectAll { view.selectAll(nil) }
+            let length = view.textStorage?.length ?? 0
+            if shouldSelectAll {
+                view.selectAll(nil)
+            } else if let clickPoint {
+                let target = view.characterIndex(at: clickPoint)
+                view.setSelectedRange(NSRange(location: target, length: 0))
+            } else if caretAtEnd {
+                view.setSelectedRange(NSRange(location: length, length: 0))
+            }
+            if let coordinator {
+                coordinator.editor.select(coordinator.currentRanges(view))
+            }
         }
         return scroll
     }
@@ -99,26 +246,40 @@ struct CanvasTextEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let coordinator = context.coordinator
         coordinator.editor = self
-        guard let view = scroll.documentView as? ListTextView, let storage = view.textStorage, !view.hasMarkedText(),
-              coordinator.rendered != object || coordinator.scale != scale else { return }
+        guard let view = scroll.documentView as? ListTextView, let storage = view.textStorage, !view.hasMarkedText() else { return }
+        view.onSelectionMouseUp = { coordinator.editor.selectionMouseUp() }
+        if coordinator.renderedTypingStyle != typingStyle {
+            coordinator.renderedTypingStyle = typingStyle
+            let activeStyle = typingStyle ?? object.caretTextStyle(at: view.selectedRange().location)
+            view.typingAttributes = SlideText.editorAttributes(activeStyle, fallback: object, scale: scale)
+        }
+        let needsCaretSync = requestedCaret != nil && coordinator.appliedCaretRequest != requestedCaret
+        guard coordinator.rendered != object || coordinator.scale != scale || needsCaretSync else { return }
         coordinator.updating = true
         defer { coordinator.updating = false }
         coordinator.rendered = object
         coordinator.scale = scale
-        let typing = SlideText.editorAttributes(object.baseTextStyle, fallback: object, scale: scale)
         let inset = object.textLayout?.insets ?? .init()
-        view.textContainerInset = NSSize(width: inset.left * scale, height: inset.top * scale)
+        view.boxInsets = SlideTextLayout.Insets(left: inset.left * Double(scale), top: inset.top * Double(scale),
+                                                right: inset.right * Double(scale), bottom: inset.bottom * Double(scale))
+        view.verticalAnchor = object.textLayout?.anchor
         view.textContainer?.lineFragmentPadding = 0
+        view.syncContainerGeometry()
         let previous = view.selectedRanges
         let styled = SlideText.editableText(object, scale: scale)
-        let markerAttributes: [NSAttributedString.Key: Any] = [
-            .font: typing[.font] ?? NSFont.systemFont(ofSize: object.fontSize * scale),
-            .foregroundColor: Palette.color(object.color)
-        ]
-        var offset = 0
-        view.markers = zip(object.text.components(separatedBy: "\n"), object.paragraphStyles).compactMap { line, paragraph in
-            defer { offset += line.utf16.count + 1 }
-            return paragraph.bullet.map { (offset, $0.marker, SlideText.listMarkerInset(paragraph, scale: scale), markerAttributes) }
+        let lines = object.paragraphLineRanges()
+        view.markers = zip(lines, object.paragraphStyles).compactMap { line, paragraph in
+            guard let bullet = paragraph.bullet else { return nil }
+            let style = line.range.isEmpty
+                ? object.caretTextStyle(at: line.range.lowerBound)
+                : (object.textSegments(in: line.range).first?.1 ?? object.baseTextStyle)
+            let runAttributes = SlideText.editorAttributes(style, fallback: object, scale: scale)
+            let font = (runAttributes[.font] as? NSFont) ?? NSFont.systemFont(ofSize: CGFloat(style.size ?? object.fontSize) * scale)
+            let markerAttributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: Palette.color(style.color)
+            ]
+            return (line.range.lowerBound, bullet.marker, SlideText.listMarkerInset(paragraph, scale: scale), markerAttributes)
         }
         view.needsDisplay = true
         if view.string == object.text {
@@ -130,8 +291,25 @@ struct CanvasTextEditor: NSViewRepresentable {
         } else {
             storage.setAttributedString(styled)
         }
-        let selections = previous.filter { NSMaxRange($0.rangeValue) <= storage.length }
-        view.selectedRanges = selections.isEmpty ? [NSValue(range: NSRange(location: 0, length: 0))] : selections
-        if storage.length == 0 { view.typingAttributes = typing }
+        view.refreshVerticalAnchor()
+        let selections: [NSValue]
+        if let requestedCaret {
+            coordinator.appliedCaretRequest = requestedCaret
+            let clamped = min(max(0, requestedCaret), storage.length)
+            selections = [NSValue(range: NSRange(location: clamped, length: 0))]
+        } else {
+            coordinator.appliedCaretRequest = nil
+            let clamped = previous.map { value -> NSValue in
+                let r = value.rangeValue
+                let loc = min(max(0, r.location), storage.length)
+                let len = min(max(0, r.length), storage.length - loc)
+                return NSValue(range: NSRange(location: loc, length: len))
+            }
+            selections = clamped.isEmpty ? [NSValue(range: NSRange(location: 0, length: 0))] : clamped
+        }
+        view.selectedRanges = selections
+        let activeCaret = selections.first?.rangeValue.location ?? 0
+        let activeStyle = typingStyle ?? object.caretTextStyle(at: activeCaret)
+        view.typingAttributes = SlideText.editorAttributes(activeStyle, fallback: object, scale: scale)
     }
 }

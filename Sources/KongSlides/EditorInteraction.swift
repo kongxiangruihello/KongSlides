@@ -48,11 +48,13 @@ struct SlideResizeHandles: View {
     let frame: CGRect
     let scale: CGFloat
     let proportional: Bool
+    var autoFit: (() -> Void)? = nil
     let commit: (CGRect) -> Void
     @State private var preview: CGRect?
 
     var body: some View {
         let outline = preview ?? frame
+        let handles = ResizeHandle.active(proportional: proportional)
         ZStack(alignment: .topLeading) {
             if preview != nil {
                 Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
@@ -60,27 +62,38 @@ struct SlideResizeHandles: View {
                     .position(x: outline.midX * scale, y: outline.midY * scale)
                     .allowsHitTesting(false)
             }
-            ForEach(ResizeCorner.allCases, id: \.self) { corner in
-                Rectangle().fill(.white)
-                    .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1.5))
-                    .frame(width: 9, height: 9)
+            ForEach(handles, id: \.self) { handle in
+                let pos = handle.position(in: outline)
+                let width: CGFloat = handle.isVerticalEdge ? 13 : (handle.isHorizontalEdge ? 7 : 9)
+                let height: CGFloat = handle.isHorizontalEdge ? 13 : (handle.isVerticalEdge ? 7 : 9)
+                RoundedRectangle(cornerRadius: (handle.isVerticalEdge || handle.isHorizontalEdge) ? 2 : 1)
+                    .fill(.white)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: (handle.isVerticalEdge || handle.isHorizontalEdge) ? 2 : 1)
+                            .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    )
+                    .frame(width: width, height: height)
                     .padding(4)
                     .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        if handle.isVerticalEdge { autoFit?() }
+                    }
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("slideCanvas"))
-                        .onChanged { value in preview = newFrame(corner, value.translation) }
+                        .onChanged { value in preview = newFrame(handle, value.translation) }
                         .onEnded { value in
                             preview = nil
-                            commit(newFrame(corner, value.translation))
+                            commit(newFrame(handle, value.translation))
                         })
-                    .position(x: (corner.left ? outline.minX : outline.maxX) * scale,
-                              y: (corner.top ? outline.minY : outline.maxY) * scale)
+                    .position(x: pos.x * scale, y: pos.y * scale)
+                    .help(handle.isVerticalEdge && autoFit != nil ? "拖动调整高度，双击自适应文字高度" :
+                          (handle.isHorizontalEdge ? "拖动调整宽度并自动换行" : "拖动调整尺寸"))
                     .accessibilityHidden(true)
             }
         }
     }
 
-    private func newFrame(_ corner: ResizeCorner, _ delta: CGSize) -> CGRect {
-        corner.resized(frame, translation: CGSize(width: delta.width / scale, height: delta.height / scale),
+    private func newFrame(_ handle: ResizeHandle, _ delta: CGSize) -> CGRect {
+        handle.resized(frame, translation: CGSize(width: delta.width / scale, height: delta.height / scale),
                        proportional: proportional)
     }
 }

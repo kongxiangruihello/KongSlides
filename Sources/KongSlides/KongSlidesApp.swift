@@ -71,6 +71,7 @@ struct EditorView: View {
     @State private var slideFilter = ClassroomSlideFilter.all
     @State private var workspaceLayout = ClassroomWorkspaceLayout.full
     @State private var styleBrush: SlideTextRun?
+    @State private var styleBrushLocked = false
     @State private var zoomPercent: Double?
     @State private var locatedObject: UUID?
     @State private var locateTask: Task<Void, Never>?
@@ -129,6 +130,10 @@ struct EditorView: View {
     @State private var editingID: UUID?
     @State private var selectedTextRanges: [Range<Int>] = []
     @State private var selectNewText = false
+    @State private var initialEditPoint: CGPoint?
+    @State private var placeCaretAtEnd = false
+    @State private var requestedCaretOffset: Int?
+    @State private var typingStyleOverride: SlideTextRun?
     @State private var linkedError: String?
     @State private var reviewMode: SlideReviewMode?
     @State private var preflightRows: [SlideReviewRow] = []
@@ -182,6 +187,11 @@ struct EditorView: View {
         let object = slide.objects[selection]
         return object.kind == .text && !object.isLocked ? object : nil
     }
+    private var activeTextRanges: [Range<Int>] {
+        formattingObject.map { object in
+            selectedTextRanges.filter { $0.upperBound <= object.text.utf16.count }
+        } ?? []
+    }
 
     var body: some View { editorAlerts }
 
@@ -198,13 +208,16 @@ struct EditorView: View {
                 }
             EditorFormattingToolbar(
                 object: formattingObject,
-                ranges: formattingObject.map { object in
-                    selectedTextRanges.filter { $0.upperBound <= object.text.utf16.count }
-                } ?? [],
+                ranges: activeTextRanges,
+                typingStyle: editingID != nil ? typingStyleOverride : nil,
                 insertTextBox: insertTextBox,
                 update: formatSelectedText,
+                formatCharacters: applyCharacterFormatting,
+                stepSize: stepSelectedFontSize,
+                clearStyle: clearSelectedTextFormatting,
                 editingText: editingID != nil,
                 paintReady: styleBrush != nil,
+                paintLocked: styleBrushLocked,
                 paint: useStyleBrush
             )
             }.disabled(inlineGraphic != nil || cropTarget != nil)
@@ -284,6 +297,19 @@ struct EditorView: View {
         }
         .onChange(of: session.pageJumpRequest) { pageJumpSheet = true }
         .onChange(of: session.pasteRequest) { if session.screen == .editor { _ = pasteSelection() } }
+        .onChange(of: session.cutRequest) {
+            guard session.screen == .editor else { return }
+            let pages = selectedPages.isEmpty ? [slide.id] : selectedPages
+            _ = cutSelection(pages)
+        }
+        .onChange(of: session.copyRequest) {
+            guard session.screen == .editor else { return }
+            let pages = selectedPages.isEmpty ? [slide.id] : selectedPages
+            _ = copySelection(pages)
+        }
+        .onChange(of: session.textFormatRequest) { _, request in
+            if let request, session.screen == .editor { performTextFormat(request.action) }
+        }
     }
 
     private var editorNavigation: some View {
@@ -536,6 +562,15 @@ struct EditorView: View {
             if editingID != objectID {
                 editingID = nil
                 selectedTextRanges = []
+                typingStyleOverride = nil
+            }
+        }
+        .onChange(of: editingID) {
+            typingStyleOverride = nil
+            requestedCaretOffset = nil
+            if editingID == nil {
+                initialEditPoint = nil
+                placeCaretAtEnd = false
             }
         }
         .alert("操作未完成", isPresented: Binding(
@@ -1228,7 +1263,8 @@ struct EditorView: View {
                                 }
                                 .id(object.id).zIndex(1.5)
                         }
-                        SlideResizeHandles(frame: object.frame, scale: scale, proportional: object.kind == .image) { frame in
+                        SlideResizeHandles(frame: object.frame, scale: scale, proportional: object.kind == .image,
+                                           autoFit: object.kind == .text ? { autoFitTextHeight(object.id) } : nil) { frame in
                             changeObjectFrame(object.id, to: frame)
                         }
                         .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
@@ -1256,11 +1292,13 @@ struct EditorView: View {
         additionalObjects.removeAll()
         editingID = nil
         selectedTextRanges = []
+        typingStyleOverride = nil
     }
 
     private func chooseObject(_ id: UUID, extend: Bool = NSEvent.modifierFlags.contains(.shift)) {
         focusCanvas()
         selectedTextRanges = []
+        typingStyleOverride = nil
         if extend, let current = objectID, current != id {
             if additionalObjects.contains(id) { additionalObjects.remove(id) }
             else { additionalObjects.insert(id) }
@@ -1374,21 +1412,42 @@ struct EditorView: View {
         let width = CGFloat(object.width) * scale
         let height = CGFloat(object.height) * scale
         if editingID == object.id {
-            CanvasTextEditor(object: object, scale: scale, selectAll: selectNewText, edit: { value in
-                textBinding(object.id).wrappedValue = value
-            }, select: {
-                if editingID == object.id { selectedTextRanges = $0 }
-            }, finish: {
-                if editingID == object.id {
-                    editingID = nil
-                }
-            }, cancel: {
-                styleBrush = nil
-                editingID = nil
-                selectedTextRanges = []
-            })
+            CanvasTextEditor(object: object, scale: scale, selectAll: selectNewText,
+                             initialClick: initialEditPoint, placeCaretAtEnd: placeCaretAtEnd,
+                             requestedCaret: requestedCaretOffset, typingStyle: typingStyleOverride,
+                             edit: { value, caret in
+                                 handleCanvasTextEdit(object.id, value: value, caret: caret)
+                             },
+                             select: { ranges in
+                                 guard editingID == object.id else { return }
+                                 if selectedTextRanges != ranges {
+                                     typingStyleOverride = nil
+                                     selectedTextRanges = ranges
+                                 }
+                             },
+                             smartCommand: { command in
+                                 handleCanvasSmartCommand(object.id, command: command)
+                             },
+                             selectionMouseUp: {
+                                 guard editingID == object.id, styleBrush != nil else { return }
+                                 let nonEmpty = selectedTextRanges.filter { !$0.isEmpty && $0.upperBound <= object.text.utf16.count }
+                                 if !nonEmpty.isEmpty {
+                                     applyStyleBrush(toEntireObject: false, keepLocked: styleBrushLocked)
+                                 }
+                             },
+                             finish: {
+                                 if editingID == object.id {
+                                     editingID = nil
+                                 }
+                             },
+                             cancel: {
+                                 styleBrush = nil
+                                 styleBrushLocked = false
+                                 editingID = nil
+                                 selectedTextRanges = []
+                                 typingStyleOverride = nil
+                             })
                 .id(object.id)
-                .background(Color(nsColor: Palette.color(slide.background)))
                 .frame(width: width, height: height)
                 .overlay(alignment: .topTrailing) { overflowIndicator(object) }
                 .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false))
@@ -1397,8 +1456,18 @@ struct EditorView: View {
         } else {
             ObjectHitArea(object: object, selected: objectID == object.id || selectedObjects.contains(object.id), scale: scale,
                           slideBackground: slide.background, images: deck.images, canvas: deck.pageCanvas,
-                          select: {
-                              if let group = object.groupID, !NSEvent.modifierFlags.contains(.shift) {
+                          select: { point in
+                              let shift = NSEvent.modifierFlags.contains(.shift)
+                              if styleBrush != nil && !shift && object.kind == .text && !object.isLocked {
+                                  chooseObject(object.id, extend: false)
+                                  applyStyleBrush(toEntireObject: true, keepLocked: styleBrushLocked)
+                                  return
+                              }
+                              if !shift && selectedObjects == [object.id] && object.kind == .text && !object.isLocked {
+                                  beginTextEditing(object.id, selectAll: false, clickPoint: point, caretAtEnd: false)
+                                  return
+                              }
+                              if let group = object.groupID, !shift {
                                   chooseGroup(group, primary: object.id)
                               } else {
                                   chooseObject(object.id)
@@ -1407,8 +1476,7 @@ struct EditorView: View {
                           edit: { point in
                               chooseObject(object.id, extend: false)
                               if object.kind == .text {
-                                  selectNewText = false
-                                  editingID = object.id
+                                  beginTextEditing(object.id, selectAll: false, clickPoint: point, caretAtEnd: false)
                               }
                               if object.kind == .table { editTable = object }
                               if object.canDragCrop && !object.canEditGraphic { startCrop(object) }
@@ -1427,6 +1495,13 @@ struct EditorView: View {
                           })
                 .frame(width: width, height: height)
                 .contextMenu {
+                    if object.kind == .text && !object.isLocked {
+                        Button("编辑文字") {
+                            chooseObject(object.id, extend: false)
+                            beginTextEditing(object.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
+                        }
+                        Button("自适应文字高度") { autoFitTextHeight(object.id) }
+                    }
                     if object.canDragCrop { Button("裁剪图片…") { startCrop(object) } }
                     pictureSaveOptions(object)
                 }
@@ -1569,7 +1644,11 @@ struct EditorView: View {
                                 .frame(height: 82)
                                 .border(.secondary.opacity(0.22))
                                 .accessibilityLabel("文本框内容")
-                            Button("局部文字格式…") { formatText = object }.disabled(object.text.isEmpty)
+                            HStack {
+                                Button("局部文字格式…") { formatText = object }.disabled(object.text.isEmpty)
+                                Button("自适应高度") { autoFitTextHeight(object.id) }
+                                    .help("根据当前文字内容自动调整文本框高度")
+                            }
                             number("字号", object: object, key: \.fontSize, range: 8...200)
                             Toggle("粗体", isOn: objectBinding(object.id, \.bold, fallback: false))
                             Menu("文字对齐") {
@@ -1969,8 +2048,34 @@ struct EditorView: View {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
             if finding { closeFind(); return true }
-            if styleBrush != nil { styleBrush = nil; return true }
-            if editingID != nil { editingID = nil; selectedTextRanges = []; return true }
+            if styleBrush != nil { styleBrush = nil; styleBrushLocked = false; return true }
+            if editingID != nil {
+                focusCanvas()
+                editingID = nil
+                selectedTextRanges = []
+                typingStyleOverride = nil
+                return true
+            }
+            if !selectedObjects.isEmpty {
+                clearObjectSelection()
+                return true
+            }
+        }
+        if modifiers.isEmpty, (event.keyCode == 36 || event.keyCode == 76), !pageCommands,
+           editingID == nil, let object = formattingObject {
+            beginTextEditing(object.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
+            return true
+        }
+        if (modifiers.isEmpty || modifiers == .shift), !pageCommands, editingID == nil,
+           let primary = objectID, selectedObjects.contains(primary) {
+            let step: CGFloat = modifiers == .shift ? 10 : 1
+            switch event.keyCode {
+            case 123: moveNudgedObjects(by: CGSize(width: -step, height: 0)); return true
+            case 124: moveNudgedObjects(by: CGSize(width: step, height: 0)); return true
+            case 125: moveNudgedObjects(by: CGSize(width: 0, height: step)); return true
+            case 126: moveNudgedObjects(by: CGSize(width: 0, height: -step)); return true
+            default: break
+            }
         }
         if modifiers.isEmpty {
             switch event.keyCode {
@@ -1991,6 +2096,8 @@ struct EditorView: View {
         }
         guard modifiers == .command else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {
+        case "x":
+            return cutSelection(pages)
         case "c":
             return copySelection(pages)
         case "v":
@@ -2013,6 +2120,33 @@ struct EditorView: View {
         }
     }
 
+    private func moveNudgedObjects(by delta: CGSize) {
+        let selected = selectedObjects
+        let members = slide.objects.filter { selected.contains($0.id) }
+        guard let left = members.map(\.x).min(), let right = members.map(\.x).max(),
+              let top = members.map(\.y).min(), let bottom = members.map(\.y).max() else { return }
+        let dx = Double(delta.width).clamped((-10_000 - left)...(10_000 - right))
+        let dy = Double(delta.height).clamped((-10_000 - top)...(10_000 - bottom))
+        var updated = slide
+        for i in updated.objects.indices where selected.contains(updated.objects[i].id) {
+            updated.objects[i].x += dx
+            updated.objects[i].y += dy
+        }
+        document.deck.slides[index] = updated
+    }
+
+    private func cutSelection(_ pages: Set<UUID>) -> Bool {
+        if pageCommands {
+            guard copySelection(pages) else { return false }
+            pendingDeletion = pages
+            return true
+        }
+        guard let id = objectID, slide.objects.first(where: { $0.id == id })?.isLocked != true,
+              copySelection(pages) else { return false }
+        removeObject(id)
+        return true
+    }
+
     private func copySelection(_ pages: Set<UUID>) -> Bool {
         let payload: SlideClipboard
         let type: NSPasteboard.PasteboardType
@@ -2033,7 +2167,9 @@ struct EditorView: View {
         let clipboard = NSPasteboard.general
         let type = pageCommands ? Self.pagePasteboard : Self.objectPasteboard
         let pasteType = clipboard.availableType(from: [type])
-        guard let pasteType else { return pastePicture(clipboard) }
+        guard let pasteType else {
+            return pastePicture(clipboard) || pastePlainTextAsObject(clipboard)
+        }
         let asObject = !pageCommands
         guard let data = clipboard.data(forType: pasteType), data.count <= 192 * 1024 * 1024 else {
             linkedError = "无法读取剪贴板中的 KongSlides 内容。"
@@ -2044,6 +2180,28 @@ struct EditorView: View {
             let last = deck.slides.lastIndex { selectedPages.contains($0.id) } ?? index
             insert(contents, at: asObject ? index : last + 1, asObject: asObject)
         } catch { linkedError = "剪贴板中的 KongSlides 内容无法读取。" }
+        return true
+    }
+
+    private func pastePlainTextAsObject(_ clipboard: NSPasteboard) -> Bool {
+        guard let raw = clipboard.string(forType: .string) else { return false }
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let clipped = normalized.count > 20_000 ? String(normalized.prefix(20_000)) : normalized
+        let box = SlideCanvas.widescreen.fitting(SlideObject(text: clipped, fontSize: 24), into: deck.pageCanvas)
+        editingID = nil
+        additionalObjects.removeAll()
+        selectedTextRanges = []
+        selectNewText = false
+        addObject(box)
+        if let pos = document.deck.slides[index].objects.firstIndex(where: { $0.id == box.id }) {
+            var placed = document.deck.slides[index].objects[pos]
+            let fitted = SlideText.fittedHeight(for: placed)
+            let maxAllowed = max(placed.height, min(1080, deck.pageCanvas.height - max(0, placed.y) - 24))
+            placed.height = min(maxAllowed, fitted)
+            document.deck.slides[index].objects[pos] = placed
+        }
+        objectID = box.id
         return true
     }
 
@@ -2170,21 +2328,83 @@ struct EditorView: View {
         pageCommands = false
     }
 
+    private func beginTextEditing(_ id: UUID, selectAll: Bool, clickPoint: CGPoint?, caretAtEnd: Bool) {
+        initialEditPoint = clickPoint
+        placeCaretAtEnd = caretAtEnd
+        requestedCaretOffset = nil
+        typingStyleOverride = nil
+        selectNewText = selectAll
+        editingID = id
+    }
+
+    private func handleCanvasTextEdit(_ id: UUID, value: String, caret: Int) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var object = slide.objects[position]
+        let oldText = object.text
+        let pendingStyle = typingStyleOverride
+        typingStyleOverride = nil
+        object.replaceText(with: value, typingStyle: pendingStyle)
+        if value.utf16.count == oldText.utf16.count + 1,
+           caret > 0, caret <= value.utf16.count,
+           (value as NSString).character(at: caret - 1) == 32,
+           let adjusted = object.applyAutoListPrefix(at: caret) {
+            requestedCaretOffset = adjusted
+        } else {
+            requestedCaretOffset = nil
+        }
+        let fitted = SlideText.fittedHeight(for: object)
+        if fitted > object.height {
+            let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
+            object.height = min(maxAllowed, fitted)
+        }
+        document.deck.slides[index].objects[position] = object
+    }
+
+    private func handleCanvasSmartCommand(_ id: UUID, command: CanvasTextSmartCommand) -> Bool {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return false }
+        var object = slide.objects[position]
+        let handled: Bool
+        switch command {
+        case .emptyListReturn(let caret):
+            handled = object.handleEmptyListReturn(at: caret)
+        case .listBackspace(let caret):
+            handled = object.handleListBackspaceAtLineStart(at: caret)
+        case .indent(let ranges, let increase):
+            object.indentParagraphs(in: ranges, increase: increase)
+            handled = true
+        }
+        if handled {
+            typingStyleOverride = nil
+            let fitted = SlideText.fittedHeight(for: object)
+            if fitted > object.height {
+                let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
+                object.height = min(maxAllowed, fitted)
+            }
+            document.deck.slides[index].objects[position] = object
+        }
+        return handled
+    }
+
     private func insertTextBox() {
         let object = SlideCanvas.widescreen.fitting(SlideObject(), into: deck.pageCanvas)
         editingID = nil
         additionalObjects.removeAll()
         selectedTextRanges = []
-        selectNewText = true
         addObject(object)
-        editingID = object.id
+        beginTextEditing(object.id, selectAll: true, clickPoint: nil, caretAtEnd: false)
     }
 
     private func formatSelectedText(_ transform: (inout SlideObject) -> Void) {
         guard var object = formattingObject, let selection else { return }
         let oldText = object.text
+        let wasClipped = object.kind == .text && SlideText.isClipped(object)
         transform(&object)
         if oldText != object.text { selectedTextRanges = [] }
+        if object.kind == .text && !wasClipped && SlideText.isClipped(object) {
+            let fitted = SlideText.fittedHeight(for: object)
+            let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
+            object.height = min(maxAllowed, fitted)
+        }
         document.deck.slides[index].objects[selection] = object
     }
 
@@ -2716,27 +2936,181 @@ struct EditorView: View {
         }
     }
 
+    private func currentEffectiveStyle(in object: SlideObject) -> SlideTextRun {
+        let nonEmpty = activeTextRanges.filter { !$0.isEmpty }
+        if !nonEmpty.isEmpty {
+            return object.formattingStyles(in: nonEmpty).first ?? object.baseTextStyle
+        }
+        if let typingStyleOverride { return typingStyleOverride }
+        if editingID == object.id {
+            let caret = activeTextRanges.first?.lowerBound ?? object.text.utf16.count
+            return object.caretTextStyle(at: caret)
+        }
+        return object.formattingStyles(in: []).first ?? object.baseTextStyle
+    }
+
     private func useStyleBrush() {
-        guard let object = formattingObject else { return }
-        let ranges = selectedTextRanges.filter { !$0.isEmpty && $0.upperBound <= object.text.utf16.count }
-        if let paint = styleBrush {
-            formatSelectedText { target in
-                target.formatCharacters(in: ranges) { run in
-                    run.size = paint.size
-                    run.bold = paint.bold
-                    run.color = paint.color
-                    run.fontName = paint.fontName
-                    run.usesSystemFont = !ranges.isEmpty && paint.fontName == nil ? true : paint.usesSystemFont
-                    run.baseline = paint.baseline
-                    run.characterStyle = paint.characterStyle
-                }
-            }
+        if styleBrush != nil {
             styleBrush = nil
+            styleBrushLocked = false
         } else {
-            var copied = object.formattingStyles(in: ranges).first ?? object.baseTextStyle
-            copied.size = copied.size ?? object.fontSize
-            if copied.usesSystemFont != true { copied.fontName = copied.fontName ?? object.textLayout?.fontName }
-            styleBrush = copied
+            copyStyleBrush(lock: NSEvent.modifierFlags.contains(.option))
+        }
+    }
+
+    private func copyStyleBrush(lock: Bool) {
+        guard let object = formattingObject else { return }
+        var copied = currentEffectiveStyle(in: object)
+        copied.size = copied.size ?? object.fontSize
+        if copied.usesSystemFont != true {
+            copied.fontName = copied.fontName ?? object.textLayout?.fontName
+        }
+        styleBrush = copied
+        styleBrushLocked = lock
+    }
+
+    private func applyStyleBrush(toEntireObject: Bool, keepLocked: Bool) {
+        guard let paint = styleBrush, let object = formattingObject else { return }
+        let targetRanges = toEntireObject ? [] : activeTextRanges.filter { !$0.isEmpty && $0.upperBound <= object.text.utf16.count }
+        guard toEntireObject || !targetRanges.isEmpty else { return }
+        typingStyleOverride = nil
+        formatSelectedText { target in
+            target.formatCharacters(in: targetRanges) { run in
+                run.size = paint.size
+                run.bold = paint.bold
+                run.color = paint.color
+                run.fontName = paint.fontName
+                run.usesSystemFont = !targetRanges.isEmpty && paint.fontName == nil ? true : paint.usesSystemFont
+                run.baseline = paint.baseline
+                run.characterStyle = paint.characterStyle
+            }
+        }
+        if !keepLocked {
+            styleBrush = nil
+            styleBrushLocked = false
+        }
+    }
+
+    private func applyCharacterFormatting(_ transform: (inout SlideTextRun) -> Void) {
+        guard let object = formattingObject else { return }
+        let nonEmpty = activeTextRanges.filter { !$0.isEmpty }
+        if !nonEmpty.isEmpty {
+            typingStyleOverride = nil
+            formatSelectedText { $0.formatCharacters(in: nonEmpty, transform) }
+        } else if editingID == object.id && !object.text.isEmpty {
+            let caret = activeTextRanges.first?.lowerBound ?? object.text.utf16.count
+            let caretBase = object.caretTextStyle(at: caret)
+            var style = typingStyleOverride ?? caretBase
+            transform(&style)
+            typingStyleOverride = style.matchesStyle(caretBase) ? nil : style
+        } else {
+            typingStyleOverride = nil
+            formatSelectedText { $0.formatCharacters(in: [], transform) }
+        }
+    }
+
+    private func stepSelectedFontSize(_ increase: Bool) {
+        guard let object = formattingObject else { return }
+        let nonEmpty = activeTextRanges.filter { !$0.isEmpty }
+        if !nonEmpty.isEmpty {
+            typingStyleOverride = nil
+            formatSelectedText { $0.stepFontSize(in: nonEmpty, increase: increase) }
+        } else if editingID == object.id && !object.text.isEmpty {
+            applyCharacterFormatting { run in
+                run.size = SlideObject.steppedFontSize(run.size ?? object.fontSize, increase: increase)
+            }
+        } else {
+            typingStyleOverride = nil
+            formatSelectedText { $0.stepFontSize(in: [], increase: increase) }
+        }
+    }
+
+    private func clearSelectedTextFormatting() {
+        guard formattingObject != nil else { return }
+        let nonEmpty = activeTextRanges.filter { !$0.isEmpty }
+        typingStyleOverride = nil
+        formatSelectedText { $0.clearCharacterFormatting(in: nonEmpty) }
+    }
+
+    private func autoFitTextHeight(_ id: UUID) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var object = slide.objects[position]
+        guard object.kind == .text, !object.isLocked else { return }
+        let fitted = SlideText.fittedHeight(for: object)
+        guard abs(fitted - object.height) > 0.5 else { return }
+        object.height = fitted
+        document.deck.slides[index].objects[position] = object
+    }
+
+    private func performTextFormat(_ action: EditorFileSession.TextFormatAction) {
+        guard inlineGraphic == nil, cropTarget == nil, !session.opening else { return }
+        if editingID == nil, NSApp.keyWindow?.firstResponder is NSTextView { return }
+        guard let object = formattingObject else { return }
+        let nonEmpty = activeTextRanges.filter { !$0.isEmpty }
+        let styles: [SlideTextRun] = !nonEmpty.isEmpty
+            ? object.formattingStyles(in: nonEmpty)
+            : (editingID == object.id ? [currentEffectiveStyle(in: object)] : object.formattingStyles(in: []))
+        switch action {
+        case .bold:
+            let next = !(!styles.isEmpty && styles.allSatisfy(\.bold))
+            applyCharacterFormatting { $0.bold = next }
+        case .italic:
+            let next = !(!styles.isEmpty && styles.allSatisfy { $0.characterStyle?.italic == true })
+            applyCharacterFormatting {
+                var c = $0.characterStyle ?? .init()
+                c.italic = next
+                $0.characterStyle = c == .init() ? nil : c
+            }
+        case .underline:
+            let next = !(!styles.isEmpty && styles.allSatisfy { $0.characterStyle?.underline == true })
+            applyCharacterFormatting {
+                var c = $0.characterStyle ?? .init()
+                c.underline = next
+                $0.characterStyle = c == .init() ? nil : c
+            }
+        case .strikethrough:
+            let next = !(!styles.isEmpty && styles.allSatisfy { $0.characterStyle?.strikethrough == true })
+            applyCharacterFormatting {
+                var c = $0.characterStyle ?? .init()
+                c.strikethrough = next
+                $0.characterStyle = c == .init() ? nil : c
+            }
+        case .superscript:
+            let next = (!styles.isEmpty && styles.allSatisfy { $0.baseline > 0 }) ? 0.0 : 0.3
+            applyCharacterFormatting { $0.baseline = next }
+        case .subscriptText:
+            let next = (!styles.isEmpty && styles.allSatisfy { $0.baseline < 0 }) ? 0.0 : -0.25
+            applyCharacterFormatting { $0.baseline = next }
+        case .largerSize:
+            stepSelectedFontSize(true)
+        case .smallerSize:
+            stepSelectedFontSize(false)
+        case .clearFormatting:
+            clearSelectedTextFormatting()
+        case .bulletList:
+            formatSelectedText { $0.toggleList(in: activeTextRanges, numbered: false) }
+        case .numberedList:
+            formatSelectedText { $0.toggleList(in: activeTextRanges, numbered: true) }
+        case .increaseIndent:
+            formatSelectedText { $0.indentParagraphs(in: activeTextRanges, increase: true) }
+        case .decreaseIndent:
+            formatSelectedText { $0.indentParagraphs(in: activeTextRanges, increase: false) }
+        case .alignLeft:
+            formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .left } }
+        case .alignCenter:
+            formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .center } }
+        case .alignRight:
+            formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .right } }
+        case .alignJustified:
+            formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .justified } }
+        case .copyFormat:
+            copyStyleBrush(lock: false)
+        case .pasteFormat:
+            if styleBrush != nil {
+                applyStyleBrush(toEntireObject: nonEmpty.isEmpty, keepLocked: true)
+            }
+        case .autoFitHeight:
+            autoFitTextHeight(object.id)
         }
     }
 
@@ -3377,7 +3751,7 @@ private struct ObjectHitArea: View {
     let slideBackground: String
     let images: [UUID: Data]
     let canvas: SlideCanvas
-    let select: () -> Void
+    let select: (CGPoint) -> Void
     let edit: (CGPoint) -> Void
     let guide: (CGSize) -> Void
     let move: (CGSize) -> Void
@@ -3407,8 +3781,8 @@ private struct ObjectHitArea: View {
                 }
             }
             .onTapGesture(count:2,coordinateSpace:.local,perform:edit)
-            .accessibilityHint(object.canEditGraphic ? "双击编辑图表与图示" : "")
-            .onTapGesture(perform: select)
+            .accessibilityHint(object.canEditGraphic ? "双击编辑图表与图示" : (object.kind == .text ? "点击或双击编辑文字" : ""))
+            .onTapGesture(count:1,coordinateSpace:.local,perform:select)
             .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("slideCanvas"))
                 .updating($translation) { drag, state, _ in state = drag.translation }
                 .onChanged { guide($0.translation) }

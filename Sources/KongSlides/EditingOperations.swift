@@ -56,6 +56,54 @@ enum ResizeCorner: CaseIterable, Hashable {
     }
 }
 
+enum ResizeHandle: CaseIterable, Hashable {
+    case topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight
+
+    static func active(proportional: Bool) -> [Self] {
+        proportional ? [.topLeft, .topRight, .bottomLeft, .bottomRight] : allCases
+    }
+
+    var isVerticalEdge: Bool { self == .top || self == .bottom }
+    var isHorizontalEdge: Bool { self == .left || self == .right }
+
+    func position(in frame: CGRect) -> CGPoint {
+        let x: CGFloat
+        switch self {
+        case .topLeft, .left, .bottomLeft: x = frame.minX
+        case .top, .bottom: x = frame.midX
+        case .topRight, .right, .bottomRight: x = frame.maxX
+        }
+        let y: CGFloat
+        switch self {
+        case .topLeft, .top, .topRight: y = frame.minY
+        case .left, .right: y = frame.midY
+        case .bottomLeft, .bottom, .bottomRight: y = frame.maxY
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    func resized(_ frame: CGRect, translation: CGSize, proportional: Bool) -> CGRect {
+        switch self {
+        case .topLeft: return ResizeCorner.topLeft.resized(frame, translation: translation, proportional: proportional)
+        case .topRight: return ResizeCorner.topRight.resized(frame, translation: translation, proportional: proportional)
+        case .bottomLeft: return ResizeCorner.bottomLeft.resized(frame, translation: translation, proportional: proportional)
+        case .bottomRight: return ResizeCorner.bottomRight.resized(frame, translation: translation, proportional: proportional)
+        case .left:
+            let width = min(1920, max(min(12, frame.width), frame.width - translation.width))
+            return CGRect(x: frame.maxX - width, y: frame.minY, width: width, height: frame.height)
+        case .right:
+            let width = min(1920, max(min(12, frame.width), frame.width + translation.width))
+            return CGRect(x: frame.minX, y: frame.minY, width: width, height: frame.height)
+        case .top:
+            let height = min(1080, max(min(12, frame.height), frame.height - translation.height))
+            return CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+        case .bottom:
+            let height = min(1080, max(min(12, frame.height), frame.height + translation.height))
+            return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height)
+        }
+    }
+}
+
 struct SlideClipboard: Codable {
     var slides: [Slide]
     var images: [UUID: Data]

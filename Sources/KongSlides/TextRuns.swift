@@ -35,6 +35,21 @@ struct SlideTextRun: Codable, Equatable {
 }
 
 extension SlideObject {
+    static let fontSizeLadder: [Double] = [
+        8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96
+    ]
+    private static let bulletSymbols = ["•", "◦", "▪", "▫"]
+
+    static func steppedFontSize(_ current: Double, increase: Bool) -> Double {
+        if increase {
+            if let next = fontSizeLadder.first(where: { $0 > current + 0.05 }) { return next }
+            return min(200, (current + 8).rounded())
+        } else {
+            if let previous = fontSizeLadder.last(where: { $0 < current - 0.05 }) { return previous }
+            return max(8, current <= 9 ? 8 : (current - 8).rounded())
+        }
+    }
+
     var baseTextStyle: SlideTextRun {
         var style = characterStyle
         let baseline = style?.baseline ?? 0
@@ -43,10 +58,59 @@ extension SlideObject {
                             fontName: textLayout?.fontName, baseline: baseline, characterStyle: style)
     }
 
+    func caretTextStyle(at offset: Int) -> SlideTextRun {
+        let count = text.utf16.count
+        guard count > 0 else { return baseTextStyle }
+        let pos = min(max(0, offset), count)
+        let source = text as NSString
+        if pos > 0 && source.character(at: pos - 1) != 10 {
+            return textSegments(in: (pos - 1)..<pos).first?.1 ?? baseTextStyle
+        }
+        if pos < count && source.character(at: pos) != 10 {
+            return textSegments(in: pos..<(pos + 1)).first?.1 ?? baseTextStyle
+        }
+        if pos > 0 {
+            return textSegments(in: (pos - 1)..<pos).first?.1 ?? baseTextStyle
+        }
+        return baseTextStyle
+    }
+
     func formattingStyles(in ranges: [Range<Int>]) -> [SlideTextRun] {
         let bounds = ranges.isEmpty ? [0..<text.utf16.count] : ranges
         let styles = bounds.flatMap { range in textSegments(in: range).map { $0.1 ?? baseTextStyle } }
         return styles.isEmpty ? [baseTextStyle] : styles
+    }
+
+    mutating func stepFontSize(in ranges: [Range<Int>], increase: Bool) {
+        let defaultSize = fontSize
+        formatCharacters(in: ranges) { run in
+            run.size = Self.steppedFontSize(run.size ?? defaultSize, increase: increase)
+        }
+    }
+
+    mutating func clearCharacterFormatting(in ranges: [Range<Int>]) {
+        let defaultSize = fontSize
+        let hasBoxFont = textLayout?.fontName != nil
+        if ranges.isEmpty {
+            bold = false
+            color = Palette.ink
+            characterStyle = nil
+            if var layout = textLayout {
+                layout.fontName = nil
+                textLayout = layout
+            }
+            textRuns = nil
+            return
+        }
+        formatCharacters(in: ranges) { run in
+            run.size = defaultSize
+            run.bold = false
+            run.color = Palette.ink
+            run.fontName = nil
+            run.usesSystemFont = hasBoxFont ? true : nil
+            run.baseline = 0
+            run.characterStyle = nil
+        }
     }
 
     mutating func formatCharacters(in ranges: [Range<Int>], _ change: (inout SlideTextRun) -> Void) {
@@ -126,6 +190,17 @@ extension SlideObject {
         return text.components(separatedBy: "\n").indices.map { existing.indices.contains($0) ? existing[$0] : .init() }
     }
 
+    func paragraphLineRanges() -> [(index: Int, range: Range<Int>, text: String)] {
+        let lines = text.components(separatedBy: "\n")
+        var offset = 0
+        return lines.enumerated().map { index, line in
+            let count = line.utf16.count
+            let range = offset..<(offset + count)
+            offset += count + 1
+            return (index, range, line)
+        }
+    }
+
     func paragraphIndices(in ranges: [Range<Int>]) -> [Int] {
         let lines = text.components(separatedBy: "\n")
         guard !ranges.isEmpty else { return Array(lines.indices) }
@@ -147,6 +222,15 @@ extension SlideObject {
         textLayout = layout
     }
 
+    private mutating func renumberAllLists() {
+        guard var layout = textLayout, !layout.paragraphs.isEmpty else { return }
+        var index = 0
+        while index < layout.paragraphs.count {
+            index = SlideParagraph.renumberList(around: index, in: &layout.paragraphs)
+        }
+        textLayout = layout
+    }
+
     mutating func toggleList(in ranges: [Range<Int>], numbered: Bool) {
         let indices = paragraphIndices(in: ranges)
         let paragraphs = paragraphStyles
@@ -155,6 +239,7 @@ extension SlideObject {
         formatParagraphs(in: ranges) { _, paragraph in
             if remove {
                 paragraph.bullet = nil
+                paragraph.level = nil
                 paragraph.left = max(0, paragraph.left + min(0, paragraph.firstLine))
                 paragraph.firstLine = max(0, paragraph.firstLine)
             } else {
@@ -167,14 +252,118 @@ extension SlideObject {
                 }
             }
         }
-        if !remove && numbered {
-            var layout = textLayout ?? .init()
-            var next = 0
-            for index in indices where index >= next {
-                next = SlideParagraph.renumberList(around: index, in: &layout.paragraphs)
+        renumberAllLists()
+    }
+
+    mutating func indentParagraphs(in ranges: [Range<Int>], increase: Bool, maxWidth: Double? = nil) {
+        let limit = max(0, (maxWidth ?? width) - 50)
+        let listStep = max(16.0, (fontSize * 1.25).rounded())
+        let defaultHanging = max(12.0, (fontSize * 1.25).rounded())
+        formatParagraphs(in: ranges) { _, paragraph in
+            if let bullet = paragraph.bullet {
+                let hanging = paragraph.firstLine < 0 ? -paragraph.firstLine : defaultHanging
+                let baseOffset = max(0, paragraph.left - hanging)
+                let currentLevel = paragraph.level ?? Int((baseOffset / listStep).rounded())
+                let nextLevel = min(8, max(0, currentLevel + (increase ? 1 : -1)))
+                guard nextLevel != currentLevel || (!increase && baseOffset > 0.5) else { return }
+                let targetLeft = min(limit, max(hanging, hanging + Double(nextLevel) * listStep))
+                paragraph.left = targetLeft
+                paragraph.firstLine = -hanging
+                paragraph.level = nextLevel == 0 ? nil : nextLevel
+                switch bullet {
+                case .symbol(let symbol) where Self.bulletSymbols.contains(symbol):
+                    paragraph.bullet = .symbol(Self.bulletSymbols[nextLevel % Self.bulletSymbols.count])
+                case .numbered(_, let rule):
+                    paragraph.bullet = .numbered(1, rule)
+                default:
+                    break
+                }
+            } else {
+                paragraph.left = min(limit, max(0, paragraph.left + (increase ? 16 : -16)))
             }
-            textLayout = layout
         }
+        renumberAllLists()
+    }
+
+    /// PowerPoint behavior: pressing Return on an empty list item outdents nested levels or exits the list.
+    mutating func handleEmptyListReturn(at caretOffset: Int) -> Bool {
+        guard let line = paragraphLineRanges().first(where: {
+            ($0.range.lowerBound...$0.range.upperBound).contains(caretOffset)
+        }), line.text.isEmpty else { return false }
+        let paragraphs = paragraphStyles
+        guard paragraphs.indices.contains(line.index), paragraphs[line.index].bullet != nil else { return false }
+        let paragraph = paragraphs[line.index]
+        let nested = (paragraph.level ?? 0) > 0 || (paragraph.left + min(0, paragraph.firstLine)) > 2
+        if nested {
+            indentParagraphs(in: [caretOffset..<caretOffset], increase: false)
+        } else {
+            formatParagraphs(in: [caretOffset..<caretOffset]) { _, item in
+                item.bullet = nil
+                item.level = nil
+                item.left = 0
+                item.firstLine = 0
+            }
+            renumberAllLists()
+        }
+        return true
+    }
+
+    /// PowerPoint behavior: pressing Backspace at column 0 of a list item outdents or removes its bullet before merging lines.
+    mutating func handleListBackspaceAtLineStart(at caretOffset: Int) -> Bool {
+        guard let line = paragraphLineRanges().first(where: { $0.range.lowerBound == caretOffset }) else { return false }
+        let paragraphs = paragraphStyles
+        guard paragraphs.indices.contains(line.index), paragraphs[line.index].bullet != nil else { return false }
+        let paragraph = paragraphs[line.index]
+        let nested = (paragraph.level ?? 0) > 0 || (paragraph.left + min(0, paragraph.firstLine)) > 2
+        if nested {
+            indentParagraphs(in: [caretOffset..<caretOffset], increase: false)
+        } else {
+            formatParagraphs(in: [caretOffset..<caretOffset]) { _, item in
+                item.bullet = nil
+                item.level = nil
+                item.left = max(0, item.left + min(0, item.firstLine))
+                item.firstLine = max(0, item.firstLine)
+            }
+            renumberAllLists()
+        }
+        return true
+    }
+
+    /// PowerPoint behavior: typing "- ", "* ", "1. ", "1) ", or "(1) " at paragraph start converts the line into a list.
+    mutating func applyAutoListPrefix(at caretOffset: Int) -> Int? {
+        guard let line = paragraphLineRanges().first(where: {
+            caretOffset > $0.range.lowerBound && caretOffset <= $0.range.upperBound
+        }) else { return nil }
+        let paragraphs = paragraphStyles
+        guard paragraphs.indices.contains(line.index), paragraphs[line.index].bullet == nil else { return nil }
+        let prefixLength = caretOffset - line.range.lowerBound
+        guard (2...6).contains(prefixLength) else { return nil }
+        let prefix = (text as NSString).substring(with: NSRange(location: line.range.lowerBound, length: prefixLength))
+        guard prefix.hasSuffix(" ") else { return nil }
+        let token = String(prefix.dropLast())
+        let bullet: SlideParagraph.Bullet
+        if ["-", "*", "•"].contains(token) {
+            bullet = .symbol("•")
+        } else if token.hasSuffix("."), let n = Int(token.dropLast()), (1...99).contains(n), String(n) + "." == token {
+            bullet = .numbered(n, "arabicPeriod")
+        } else if token.hasSuffix(")"), !token.hasPrefix("("), let n = Int(token.dropLast()), (1...99).contains(n), String(n) + ")" == token {
+            bullet = .numbered(n, "arabicParenR")
+        } else if token.hasPrefix("("), token.hasSuffix(")"), let n = Int(token.dropFirst().dropLast()), (1...99).contains(n), "(\(n))" == token {
+            bullet = .numbered(n, "arabicParenBoth")
+        } else {
+            return nil
+        }
+        let hanging = max(12, (fontSize * 1.25).rounded())
+        rewriteText(in: [line.range.lowerBound..<caretOffset]) { _, _ in ("", nil) }
+        formatParagraphs(in: [line.range.lowerBound..<line.range.lowerBound]) { _, item in
+            if item.firstLine >= 0 {
+                item.left = min(10_000, item.left + hanging)
+                item.firstLine = -hanging
+            }
+            item.bullet = bullet
+        }
+        renumberAllLists()
+        return line.range.lowerBound
     }
 
     func textSegments(in bounds: Range<Int>) -> [(String, SlideTextRun?)] {
@@ -199,8 +388,10 @@ extension SlideObject {
         return result
     }
 
-    mutating func remapTextRuns(to value: String) {
-        guard let textRuns, !textRuns.isEmpty, text != value else { return }
+    mutating func remapTextRuns(to value: String, insertedStyle: SlideTextRun? = nil) {
+        guard text != value else { return }
+        let hasExistingRuns = textRuns?.isEmpty == false
+        guard hasExistingRuns || insertedStyle != nil else { return }
         let old = Array(text)
         let new = Array(value)
         let prefixCount = zip(old, new).prefix { $0.0 == $0.1 }.count
@@ -211,8 +402,19 @@ extension SlideObject {
         let oldEnd = text.utf16.count - suffix
         let newEnd = value.utf16.count - suffix
         let delta = newEnd - oldEnd
-        let anchor = (oldEnd == start ? textRuns.last(where: { $0.start < start && $0.end >= start }) : nil)
-            ?? textRuns.first(where: { $0.start <= start && $0.end > start })
+        let base = baseTextStyle
+        let existing = textRuns ?? []
+        if !hasExistingRuns {
+            if let insertedStyle, newEnd > start, !insertedStyle.matchesStyle(base) {
+                var run = insertedStyle
+                run.start = start
+                run.length = newEnd - start
+                self.textRuns = [run]
+            }
+            return
+        }
+        let anchor = (oldEnd == start ? existing.last(where: { $0.start < start && $0.end >= start }) : nil)
+            ?? existing.first(where: { $0.start <= start && $0.end > start })
         var result: [SlideTextRun] = []
         func append(_ style: SlideTextRun, _ start: Int, _ end: Int) {
             guard end > start else { return }
@@ -225,9 +427,13 @@ extension SlideObject {
                 result.append(run)
             }
         }
-        for run in textRuns where run.start < start { append(run, run.start, min(run.end, start)) }
-        if let anchor { append(anchor, start, newEnd) }
-        for run in textRuns where run.end > oldEnd { append(run, max(run.start, oldEnd) + delta, run.end + delta) }
+        for run in existing where run.start < start { append(run, run.start, min(run.end, start)) }
+        if let insertedStyle, newEnd > start {
+            if !insertedStyle.matchesStyle(base) { append(insertedStyle, start, newEnd) }
+        } else if let anchor {
+            append(anchor, start, newEnd)
+        }
+        for run in existing where run.end > oldEnd { append(run, max(run.start, oldEnd) + delta, run.end + delta) }
         self.textRuns = result.isEmpty ? nil : result
     }
 

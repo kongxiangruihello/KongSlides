@@ -262,8 +262,8 @@ struct SlideObject: Codable, Identifiable, Equatable {
 
     var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
-    mutating func replaceText(with value: String) {
-        remapTextRuns(to: value)
+    mutating func replaceText(with value: String, typingStyle: SlideTextRun? = nil) {
+        remapTextRuns(to: value, insertedStyle: typingStyle)
         defer { text = value }
         guard var layout = textLayout, !layout.paragraphs.isEmpty else { return }
         let old = text.components(separatedBy: "\n")
@@ -286,10 +286,10 @@ struct SlideObject: Codable, Identifiable, Equatable {
             let corresponding = prefix + min(index - prefix, max(0, old.count - prefix - suffix - 1))
             return corresponding < old.count && !insertedAfterList ? style(at: corresponding) : middle
         }
-        let updated = prefix..<(new.count - suffix)
-        var next = updated.lowerBound
-        while next < updated.upperBound { next = SlideParagraph.renumberList(around: next, in: &formats) }
-        if updated.isEmpty, prefix > 0 { SlideParagraph.renumberList(around: prefix - 1, in: &formats) }
+        let renumberStart = max(0, prefix - 1)
+        let renumberEnd = min(formats.count, new.count - suffix + 1)
+        var next = renumberStart
+        while next < renumberEnd { next = SlideParagraph.renumberList(around: next, in: &formats) }
         layout.paragraphs = formats
         textLayout = layout
     }
