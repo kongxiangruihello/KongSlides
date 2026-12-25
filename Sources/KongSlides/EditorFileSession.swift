@@ -70,13 +70,17 @@ final class EditorFileSession {
     var findDirection = 0
     var pageJumpRequest = UUID()
     var pasteRequest = UUID()
+    var pastePlainRequest = UUID()
     var cutRequest = UUID()
     var copyRequest = UUID()
+    var findReplaceRequest = UUID()
     enum TextFormatAction: Equatable {
         case bold, italic, underline, strikethrough, superscript, subscriptText
         case largerSize, smallerSize, clearFormatting
         case bulletList, numberedList
         case alignLeft, alignCenter, alignRight, alignJustified
+        case alignTop, alignMiddle, alignBottom
+        case autoFitGrow, autoFitShrink, autoFitNone
         case increaseIndent, decreaseIndent
         case copyFormat, pasteFormat, autoFitHeight
     }
@@ -86,6 +90,24 @@ final class EditorFileSession {
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
     var textFormatRequest: TextFormatRequest?
+    enum EditCoalesceKey: Equatable {
+        case typing(objectID: UUID, cellID: String? = nil)
+    }
+    private struct ArmedTypingStroke {
+        let key: EditCoalesceKey
+        let typedUnit: UInt16?
+        let currentLength: Int
+        let timestamp: Double
+    }
+    private struct ActiveTypingGroup {
+        let key: EditCoalesceKey
+        var lastTimestamp: Double
+        var lastLength: Int
+        var deleting: Bool
+        var breakOnNext: Bool
+    }
+    @ObservationIgnored private var armedTyping: ArmedTypingStroke?
+    @ObservationIgnored private var activeTypingGroup: ActiveTypingGroup?
     enum HomeAction { case preflight, rehearsal, classroomPackage, presentCurrent }
     struct HomeActionRequest: Equatable {
         let id = UUID()
@@ -253,7 +275,25 @@ final class EditorFileSession {
 
     var isEdited: Bool { document.deck != savedDeck }
 
+    private static let boundaryUnits: Set<UInt16> = [
+        10, 0x2028, 46, 33, 63, 59, // \n, line-sep, ., !, ?, ;
+        0x3002, 0xFF01, 0xFF1F, 0xFF1B // 。！？；
+    ]
+
+    func armTypingCoalescing(key: EditCoalesceKey, typedUnit: UInt16?, currentLength: Int,
+                             timestamp: Double = OpenTiming.now) {
+        armedTyping = ArmedTypingStroke(key: key, typedUnit: typedUnit,
+                                        currentLength: currentLength, timestamp: timestamp)
+    }
+
+    func breakTypingCoalescing() {
+        armedTyping = nil
+        activeTypingGroup = nil
+    }
+
     func edit(_ value: SlidesDocument) {
+        let stroke = armedTyping
+        armedTyping = nil
         guard document.deck != value.deck else { return }
         let previous = document
         var value = value
@@ -266,8 +306,44 @@ final class EditorFileSession {
                 value.deck.slides[index].resolveConnectorAttachments()
             }
         }
-        undoManager.registerUndo(withTarget: self) { session in
-            MainActor.assumeIsolated { session.edit(previous) }
+        var coalesced = false
+        if !undoManager.isUndoing && !undoManager.isRedoing, let stroke {
+            if let group = activeTypingGroup,
+               group.key == stroke.key,
+               !group.breakOnNext,
+               stroke.timestamp >= group.lastTimestamp,
+               (stroke.timestamp - group.lastTimestamp) <= 0.85 {
+                let delta = stroke.currentLength - group.lastLength
+                let isDeleting = delta < 0
+                if delta != 0 && abs(delta) <= 2 && isDeleting == group.deleting {
+                    coalesced = true
+                }
+            }
+            let isBoundary = stroke.typedUnit.map { Self.boundaryUnits.contains($0) } ?? false
+            if coalesced {
+                activeTypingGroup?.lastTimestamp = stroke.timestamp
+                activeTypingGroup?.lastLength = stroke.currentLength
+                activeTypingGroup?.breakOnNext = isBoundary
+            } else {
+                let prevLen = activeTypingGroup?.key == stroke.key ? (activeTypingGroup?.lastLength ?? stroke.currentLength) : stroke.currentLength
+                activeTypingGroup = ActiveTypingGroup(
+                    key: stroke.key,
+                    lastTimestamp: stroke.timestamp,
+                    lastLength: stroke.currentLength,
+                    deleting: stroke.typedUnit == nil && stroke.currentLength <= prevLen,
+                    breakOnNext: isBoundary
+                )
+            }
+        } else {
+            activeTypingGroup = nil
+        }
+        if !coalesced {
+            undoManager.registerUndo(withTarget: self) { session in
+                MainActor.assumeIsolated {
+                    session.breakTypingCoalescing()
+                    session.edit(previous)
+                }
+            }
         }
         document = value
         statusChanged?()
@@ -437,6 +513,7 @@ final class EditorFileSession {
         storedPreviewTask = nil
         workSummary = nil
         _ = workplaceIndex.position(nil, in: [])
+        breakTypingCoalescing()
         undoManager.removeAllActions()
         findText = ""
         homeAction = nil
@@ -641,6 +718,7 @@ final class EditorFileSession {
     }
 
     private func completeSave(to destination: URL, deck: Deck, stamp: NativeDocumentStamp?) {
+        breakTypingCoalescing()
         savedStamp = stamp
         fileURL = destination
         savedDeck = deck

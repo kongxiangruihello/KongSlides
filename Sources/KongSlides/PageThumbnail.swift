@@ -1,10 +1,12 @@
 import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 // List creates tasks only for visible cards. Never serialize the embedded movie
 // to build a thumbnail key, since only its poster participates in the drawing.
 struct PageThumbnail: View, Equatable {
-    struct Input: Equatable {
+    struct Input: Equatable, @unchecked Sendable {
         var slide: Slide
         let images: [UUID: Data]
         let canvas: SlideCanvas
@@ -25,66 +27,208 @@ struct PageThumbnail: View, Equatable {
             canvas = deck.pageCanvas
         }
     }
+
     let input: Input
-    let scrolling: Bool
+    var scrolling: Bool = false
     let cache: SlideImageCache
-    @State private var raster: NSImage?
+    @State private var raster: CGImage?
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.scrolling == rhs.scrolling && lhs.input == rhs.input && lhs.cache === rhs.cache
+        lhs.input == rhs.input && lhs.cache === rhs.cache
     }
 
     var body: some View {
+        let displayed = ThumbnailMemoryCache.shared.matching(input) ?? raster
         Color.white.aspectRatio(input.canvas.width / input.canvas.height, contentMode: .fit)
             .overlay {
-                if let raster { Image(nsImage: raster).resizable().scaledToFit() }
-            }
-            .onChange(of: input) { raster = nil }
-            .task(id: Request(input: input, scrolling: scrolling)) {
-                if !scrolling {
-                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                if let displayed {
+                    Image(decorative: displayed, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
                 }
-                let bytes = await ThumbnailStore.shared.render(input, cache: cache, cachedOnly: scrolling)
-                guard !Task.isCancelled else { return }
-                if let bytes { raster = NSImage(data: bytes) }
             }
-    }
-    private struct Request: Equatable {
-        let input: Input
-        let scrolling: Bool
+            .task(id: input) {
+                if let cached = ThumbnailMemoryCache.shared.matching(input) {
+                    raster = cached
+                    return
+                }
+                let rendered = await ThumbnailPipeline.loadImage(input, cache: cache)
+                guard !Task.isCancelled, let rendered else { return }
+                raster = rendered
+            }
     }
 }
 
-private actor ThumbnailStore {
-    static let shared = ThumbnailStore()
-    let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Cards-v2")
-    private var writes = 0
-    func render(_ input: PageThumbnail.Input, cache: SlideImageCache, cachedOnly: Bool) -> Data? {
-        guard !Task.isCancelled else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        var page = input.slide
-        page.id = UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
-        var hashes = [String]()
-        for i in page.objects.indices {
-            page.objects[i].id = page.id
-            page.objects[i].groupID = nil
-            if let id = page.objects[i].imageID {
-                hashes.append(input.images[id].map(LargeMedia.digest) ?? "-")
-                page.objects[i].imageID = nil
-            }
+final class ThumbnailMemoryCache: @unchecked Sendable {
+    static let shared = ThumbnailMemoryCache()
+
+    private final class BitmapBox {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+
+    private final class SlideBox {
+        let slide: Slide
+        let canvas: SlideCanvas
+        let images: [UUID: Data]
+        let image: CGImage
+
+        init(input: PageThumbnail.Input, image: CGImage) {
+            self.slide = input.slide
+            self.canvas = input.canvas
+            self.images = input.images
+            self.image = image
         }
-        guard var key = try? encoder.encode(page) else { return nil }
-        key.append(contentsOf: "\(input.canvas.width):\(input.canvas.height):\(hashes.joined())".utf8)
-        if let rules = UserDefaults.standard.dictionary(forKey: "KongSlides.fontSubstitutions.v1") as? [String: String],
-           let bytes = try? encoder.encode(rules) { key.append(bytes) }
-        let url = root.appendingPathComponent(LargeMedia.digest(key))
-        if let cached = try? Data(contentsOf: url), cached.starts(with: [137,80,78,71]) { return cached }
-        guard !cachedOnly, !Task.isCancelled,
-              let bytes = ClassroomExport.image(input.slide, images: input.images, canvas: input.canvas,
-                                                longEdge: 384, cache: cache) else { return nil }
+    }
+
+    private let byDigest = NSCache<NSString, BitmapBox>()
+    private let bySlideID = NSCache<NSUUID, SlideBox>()
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+
+    private init() {
+        let mb = 1024 * 1024
+        byDigest.countLimit = 360
+        byDigest.totalCostLimit = 72 * mb
+        bySlideID.countLimit = 360
+        bySlideID.totalCostLimit = 72 * mb
+        pressure.setEventHandler { [weak self] in
+            self?.clear()
+        }
+        pressure.resume()
+    }
+
+    func clear() {
+        byDigest.removeAllObjects()
+        bySlideID.removeAllObjects()
+    }
+
+    func matching(_ input: PageThumbnail.Input) -> CGImage? {
+        guard let box = bySlideID.object(forKey: input.slide.id as NSUUID),
+              box.canvas == input.canvas,
+              box.slide == input.slide,
+              box.images == input.images else {
+            return nil
+        }
+        return box.image
+    }
+
+    func image(forDigest key: String) -> CGImage? {
+        byDigest.object(forKey: key as NSString)?.image
+    }
+
+    func store(_ image: CGImage, digest: String, input: PageThumbnail.Input) {
+        let cost = max(1, image.bytesPerRow * image.height)
+        byDigest.setObject(BitmapBox(image), forKey: digest as NSString, cost: cost)
+        bySlideID.setObject(SlideBox(input: input, image: image), forKey: input.slide.id as NSUUID, cost: cost)
+    }
+}
+
+private final class ImageDigestCache: @unchecked Sendable {
+    static let shared = ImageDigestCache()
+
+    private struct Entry {
+        let count: Int
+        let head: UInt64
+        let tail: UInt64
+        let digest: String
+    }
+
+    private let lock = NSLock()
+    private var entries: [UUID: Entry] = [:]
+
+    private static func sample(_ data: Data, offset: Int) -> UInt64 {
+        guard !data.isEmpty else { return 0 }
+        let clamped = max(0, min(offset, data.count - 1))
+        let lower = data.index(data.startIndex, offsetBy: clamped)
+        let upper = data.index(lower, offsetBy: min(8, data.count - clamped))
+        var value: UInt64 = 0
+        for byte in data[lower..<upper] {
+            value = (value << 8) | UInt64(byte)
+        }
+        return value
+    }
+
+    func digest(for id: UUID, data: Data?) -> String {
+        guard let data else { return "-" }
+        let head = Self.sample(data, offset: 0)
+        let tail = Self.sample(data, offset: max(0, data.count - 8))
+        if let hit = lock.withLock({ () -> String? in
+            guard let existing = entries[id],
+                  existing.count == data.count,
+                  existing.head == head,
+                  existing.tail == tail else { return nil }
+            return existing.digest
+        }) {
+            return hit
+        }
+        let computed = LargeMedia.digest(data)
+        lock.withLock {
+            if entries.count >= 2048 { entries.removeAll(keepingCapacity: true) }
+            entries[id] = Entry(count: data.count, head: head, tail: tail, digest: computed)
+        }
+        return computed
+    }
+}
+
+private actor ThumbnailRenderLimiter {
+    private let limit: Int
+    private var active = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    init(limit: Int = 4) {
+        self.limit = limit
+    }
+
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
+        if active < limit {
+            active += 1
+            return true
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else if active < limit {
+                    active += 1
+                    continuation.resume(returning: true)
+                } else {
+                    waiters.append((waiterID, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(waiterID) }
+        }
+    }
+
+    private func cancel(_ id: UUID) {
+        if let index = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: index)
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume(returning: true)
+            return
+        }
+        active = max(0, active - 1)
+    }
+}
+
+private actor ThumbnailDiskBookkeeper {
+    static let shared = ThumbnailDiskBookkeeper()
+    private var writes = 0
+
+    func persist(_ image: CGImage, to url: URL, root: URL) {
+        guard let png = ThumbnailPipeline.encodePNG(image) else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? bytes.write(to: url, options: .atomic)
+        try? png.write(to: url, options: .atomic)
         writes += 1
         if writes == 1 || writes % 128 == 0 {
             let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
@@ -99,6 +243,107 @@ private actor ThumbnailStore {
                 if total > 128 * 1024 * 1024 { try? fm.removeItem(at: item.0) }
             }
         }
-        return bytes
+    }
+}
+
+enum ThumbnailPipeline {
+    private static let root = URL.cachesDirectory.appendingPathComponent("KongSlides/Cards-v2")
+    private static let limiter = ThumbnailRenderLimiter(limit: 4)
+    private static let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    nonisolated static func loadImage(_ input: PageThumbnail.Input, cache: SlideImageCache) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        if let hit = ThumbnailMemoryCache.shared.matching(input) {
+            return hit
+        }
+        guard let digest = cacheKey(for: input) else { return nil }
+        if let hit = ThumbnailMemoryCache.shared.image(forDigest: digest) {
+            ThumbnailMemoryCache.shared.store(hit, digest: digest, input: input)
+            return hit
+        }
+        let url = root.appendingPathComponent(digest)
+        if let cached = try? Data(contentsOf: url), cached.starts(with: [137, 80, 78, 71]),
+           let decoded = decodeBitmap(from: cached) {
+            ThumbnailMemoryCache.shared.store(decoded, digest: digest, input: input)
+            return decoded
+        }
+        do { try await Task.sleep(for: .milliseconds(20)) } catch { return nil }
+        guard !Task.isCancelled else { return nil }
+        guard await limiter.acquire() else { return nil }
+        defer { Task { await limiter.release() } }
+        guard !Task.isCancelled else { return nil }
+        if let hit = ThumbnailMemoryCache.shared.image(forDigest: digest) {
+            ThumbnailMemoryCache.shared.store(hit, digest: digest, input: input)
+            return hit
+        }
+        guard let rendered = renderCGImage(input.slide, images: input.images, canvas: input.canvas,
+                                           longEdge: 384, cache: cache) else { return nil }
+        ThumbnailMemoryCache.shared.store(rendered, digest: digest, input: input)
+        Task.detached(priority: .background) {
+            await ThumbnailDiskBookkeeper.shared.persist(rendered, to: url, root: root)
+        }
+        return rendered
+    }
+
+    nonisolated private static func cacheKey(for input: PageThumbnail.Input) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var page = input.slide
+        page.id = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        var hashes = [String]()
+        hashes.reserveCapacity(page.objects.count)
+        for i in page.objects.indices {
+            page.objects[i].id = page.id
+            page.objects[i].groupID = nil
+            if let id = page.objects[i].imageID {
+                hashes.append(ImageDigestCache.shared.digest(for: id, data: input.images[id]))
+                page.objects[i].imageID = nil
+            }
+        }
+        guard var key = try? encoder.encode(page) else { return nil }
+        key.append(contentsOf: "\(input.canvas.width):\(input.canvas.height):\(hashes.joined())".utf8)
+        if let rules = UserDefaults.standard.dictionary(forKey: "KongSlides.fontSubstitutions.v1") as? [String: String],
+           let bytes = try? encoder.encode(rules) {
+            key.append(bytes)
+        }
+        return LargeMedia.digest(key)
+    }
+
+    nonisolated private static func renderCGImage(_ slide: Slide, images: [UUID: Data], canvas: SlideCanvas,
+                                                  longEdge: Double, cache: SlideImageCache) -> CGImage? {
+        let scale = longEdge / max(canvas.width, canvas.height)
+        let width = max(1, Int(canvas.width * scale))
+        let height = max(1, Int(canvas.height * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: bitmapInfo) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        SlideDrawing.draw(slide, images: images, in: context, canvas: canvas, cachedPicture: { data, id in
+            cache.picture(data, id: id, thumbnail: true)
+        })
+        return context.makeImage()
+    }
+
+    nonisolated private static func decodeBitmap(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let width = raw.width
+        let height = raw.height
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: bitmapInfo) else { return raw }
+        context.draw(raw, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? raw
+    }
+
+    nonisolated fileprivate static func encodePNG(_ image: CGImage) -> Data? {
+        guard let buffer = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(buffer, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return buffer as Data
     }
 }

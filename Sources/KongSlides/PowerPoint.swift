@@ -253,23 +253,31 @@ enum PowerPoint {
         """
     }
 
-    static func textBox(_ object: SlideObject, id: Int) -> String {
+    private static func textBodyXML(_ object: SlideObject) -> String {
         let margin = object.textLayout?.insets ?? .init()
+        let autofit = object.textLayout?.autoFit == .shrink ? "<a:normAutofit/>" : "<a:noAutofit/>"
         return """
+        <p:txBody><a:bodyPr numCol="\(object.typeOptions?.columns ?? 1)" spcCol="\(emu(object.typeOptions?.gap ?? 0))" vert="\(object.typeOptions?.vertical == true ? "eaVert" : "horz")" lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="\(object.textLayout?.noWrap == true ? "none" : "square")" anchor="\(object.textLayout?.anchor ?? "t")">\(autofit)</a:bodyPr>
+        <a:lstStyle/>\(paragraphs(object.text, fontSize: object.fontSize, bold: object.bold, color: object.color, layout: object.textLayout, object: object))
+        </p:txBody>
+        """
+    }
+
+    static func textBox(_ object: SlideObject, id: Int) -> String {
+        """
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Text \(id)"/>
         <p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
         <p:spPr>\(geometry(object))<a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>
-        <p:txBody><a:bodyPr numCol="\(object.typeOptions?.columns ?? 1)" spcCol="\(emu(object.typeOptions?.gap ?? 0))" vert="\(object.typeOptions?.vertical == true ? "eaVert" : "horz")" lIns="\(emu(margin.left))" tIns="\(emu(margin.top))" rIns="\(emu(margin.right))" bIns="\(emu(margin.bottom))" wrap="\(object.textLayout?.noWrap == true ? "none" : "square")" anchor="\(object.textLayout?.anchor ?? "t")"><a:noAutofit/></a:bodyPr>
-        <a:lstStyle/>\(paragraphs(object.text, fontSize: object.fontSize, bold: object.bold, color: object.color, layout: object.textLayout, object: object))
-        </p:txBody></p:sp>
+        \(textBodyXML(object))</p:sp>
         """
     }
 
     static func rectangle(_ object: SlideObject, id: Int) -> String {
-        """
+        let body = (object.hasShapeText == true && !object.text.isEmpty) ? textBodyXML(object.asTextRenderObject) : ""
+        return """
         <p:sp><p:nvSpPr><p:cNvPr id="\(id)" name="Rectangle \(id)"/>
         <p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>\(geometry(object))\(object.hollow == true ? "<a:noFill/>" : fill(object.color))<a:ln w="\(emu(object.outline?.width ?? 0))">\(object.outline?.xml ?? "<a:noFill/>")</a:ln></p:spPr></p:sp>
+        <p:spPr>\(geometry(object))\(object.hollow == true ? "<a:noFill/>" : fill(object.color))<a:ln w="\(emu(object.outline?.width ?? 0))">\(object.outline?.xml ?? "<a:noFill/>")</a:ln></p:spPr>\(body)</p:sp>
         """
     }
 

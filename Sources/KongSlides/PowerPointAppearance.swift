@@ -126,7 +126,8 @@ enum OfficeDrawing {
     }
     private static let ci = CIContext(options: [.cacheIntermediates: false])
     static func adjusted(_ image: CGImage, _ appearance: PictureAppearance?) -> CGImage {
-        guard let appearance, appearance.brightness != nil || appearance.contrast != nil else { return image }
+        guard let appearance,
+              abs(appearance.brightness ?? 0) > 0.0001 || abs(appearance.contrast ?? 0) > 0.0001 else { return image }
         let input = CIImage(cgImage: image)
         let output = input.applyingFilter("CIColorControls", parameters: [
             kCIInputBrightnessKey: appearance.brightness ?? 0, kCIInputContrastKey: 1 + (appearance.contrast ?? 0)])
