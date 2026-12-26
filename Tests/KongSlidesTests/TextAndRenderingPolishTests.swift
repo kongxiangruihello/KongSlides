@@ -89,7 +89,14 @@ final class TextAndRenderingPolishTests: XCTestCase {
         let slide = Slide(objects: [box])
         XCTAssertTrue(session.replace(with: Deck(slides: [slide])))
 
+        func flushEvent() {
+            if session.undoManager.groupingLevel > 0 {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
+            }
+        }
+
         func typeCharacter(_ ch: Character, at time: Double) {
+            flushEvent()
             var doc = session.document
             let nextText = doc.deck.slides[0].objects[0].text + String(ch)
             doc.deck.slides[0].objects[0].replaceText(with: nextText)
@@ -101,6 +108,7 @@ final class TextAndRenderingPolishTests: XCTestCase {
                 timestamp: time
             )
             session.edit(doc)
+            flushEvent()
         }
 
         // Continuous typing burst within 0.85s coalesces into a single Undo action.
@@ -113,6 +121,7 @@ final class TextAndRenderingPolishTests: XCTestCase {
         session.undoManager.undo()
         XCTAssertEqual(session.document.deck.slides[0].objects[0].text, "")
         session.undoManager.redo()
+        flushEvent()
         XCTAssertEqual(session.document.deck.slides[0].objects[0].text, "春秋繁露")
 
         // Sentence-ending punctuation stays with the current sentence, then breaks before the next sentence.
