@@ -19,7 +19,8 @@ final class TextAndRenderingPolishTests: XCTestCase {
         XCTAssertNil(ThumbnailMemoryCache.shared.matching(input))
 
         let cache = SlideImageCache()
-        let cgImage = try XCTUnwrap(await ThumbnailPipeline.loadImage(input, cache: cache))
+        let loaded = await ThumbnailPipeline.loadImage(input, cache: cache)
+        let cgImage = try XCTUnwrap(loaded)
         XCTAssertEqual(cgImage.width, 384)
         XCTAssertGreaterThan(cgImage.height, 200)
 
