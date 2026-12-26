@@ -454,8 +454,8 @@ struct EditorFormattingToolbar: View {
         Button(currentFit == .shrink ? "✓ 溢出时自动缩小字号" : "溢出时自动缩小字号") {
             setAutoFit(.shrink)
         }
-        Button(currentFit == .none ? "✓ 固定文本框尺寸" : "固定文本框尺寸") {
-            setAutoFit(.none)
+        Button(currentFit == .fixed ? "✓ 固定文本框尺寸" : "固定文本框尺寸") {
+            setAutoFit(.fixed)
         }
     }
 

@@ -17,7 +17,9 @@ enum Palette {
 
 struct SlideTextLayout: Codable, Equatable {
     enum AutoFit: String, Codable, CaseIterable {
-        case grow, shrink, none
+        case grow
+        case shrink
+        case fixed = "none"
     }
 
     struct Insets: Codable, Equatable {

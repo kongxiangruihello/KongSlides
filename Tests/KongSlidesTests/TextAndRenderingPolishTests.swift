@@ -251,6 +251,11 @@ final class TextAndRenderingPolishTests: XCTestCase {
         XCTAssertEqual(imported.text, "第一条主干\u{2028}同段折行说明\n第二条主干")
         XCTAssertEqual(imported.textLayout?.anchor, "ctr")
         XCTAssertLessThan(imported.fontSize, 28, "normAutofit should shrink overflowing text upon import")
+
+        var fixedLayout = SlideTextLayout()
+        fixedLayout.autoFit = .fixed
+        XCTAssertEqual(fixedLayout.autoFit, .fixed)
+        XCTAssertEqual(fixedLayout.autoFit?.rawValue, "none")
     }
 
     func testMiniToolbarPlacementClampsEdgesAndFlipsNearTop() {

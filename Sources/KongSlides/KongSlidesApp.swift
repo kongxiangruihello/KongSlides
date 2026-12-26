@@ -1023,7 +1023,11 @@ struct EditorView: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func openFind(withReplace: Bool = false) {
+    private func openFind() {
+        openFind(withReplace: false)
+    }
+
+    private func openFind(withReplace: Bool) {
         if !finding {
             if slideFilter != .all || !collapsedSections.isEmpty { pageToReveal = slide.id }
             findInput = search
@@ -2090,7 +2094,7 @@ struct EditorView: View {
                             Menu("自动调整") {
                                 Button("框高随文字自动撑开") { setAutoFit(.grow, for: object.id) }
                                 Button("溢出时自动缩小字号") { setAutoFit(.shrink, for: object.id) }
-                                Button("固定文本框尺寸") { setAutoFit(.none, for: object.id) }
+                                Button("固定文本框尺寸") { setAutoFit(.fixed, for: object.id) }
                             }
                         }
                         if object.kind == .image {
@@ -2930,7 +2934,7 @@ struct EditorView: View {
             if SlideText.isClipped(object) {
                 object = SlideText.fitImported(object)
             }
-        case .none:
+        case .fixed:
             break
         }
     }
@@ -3860,7 +3864,7 @@ struct EditorView: View {
         case .autoFitNone:
             formatSelectedText {
                 var layout = $0.textLayout ?? .init()
-                layout.autoFit = .none
+                layout.autoFit = .fixed
                 $0.textLayout = layout
             }
         case .autoFitHeight:
