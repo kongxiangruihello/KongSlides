@@ -235,6 +235,8 @@ struct EditorFormattingToolbar: View {
                                 }
                             }
                             Divider()
+                            verticalAndAutoFitItems
+                            Divider()
                             Button("减少缩进") { indent(by: -16) }
                             Button("增加缩进") { indent(by: 16) }
                             lineSpacing("单倍行距", 1)
@@ -255,6 +257,9 @@ struct EditorFormattingToolbar: View {
                         lineSpacing("1.25 倍行距", 1.25)
                         lineSpacing("1.5 倍行距", 1.5)
                         lineSpacing("双倍行距", 2)
+                    }
+                    compactMenu("垂直对齐与自动调整", icon: "arrow.up.and.down.text.horizontal") {
+                        verticalAndAutoFitItems
                     }
                     }
                 case .paint:
@@ -426,6 +431,198 @@ struct EditorFormattingToolbar: View {
                 paragraph.lineMultiple = multiple
                 paragraph.lineHeight = nil
             } }
+        }
+    }
+
+    @ViewBuilder
+    private var verticalAndAutoFitItems: some View {
+        let currentAnchor = object?.textLayout?.anchor ?? "t"
+        Button(currentAnchor == "t" ? "✓ 顶端对齐" : "顶端对齐") {
+            setVerticalAnchor("t")
+        }
+        Button(currentAnchor == "ctr" ? "✓ 垂直居中" : "垂直居中") {
+            setVerticalAnchor("ctr")
+        }
+        Button(currentAnchor == "b" ? "✓ 底端对齐" : "底端对齐") {
+            setVerticalAnchor("b")
+        }
+        Divider()
+        let currentFit = object?.textLayout?.autoFit ?? .grow
+        Button(currentFit == .grow ? "✓ 框高随文字自动撑开" : "框高随文字自动撑开") {
+            setAutoFit(.grow)
+        }
+        Button(currentFit == .shrink ? "✓ 溢出时自动缩小字号" : "溢出时自动缩小字号") {
+            setAutoFit(.shrink)
+        }
+        Button(currentFit == .fixed ? "✓ 固定文本框尺寸" : "固定文本框尺寸") {
+            setAutoFit(.fixed)
+        }
+    }
+
+    private func setVerticalAnchor(_ anchor: String) {
+        update { item in
+            var layout = item.textLayout ?? .init()
+            layout.anchor = anchor == "t" ? nil : anchor
+            item.textLayout = layout == .init() ? nil : layout
+        }
+    }
+
+    private func setAutoFit(_ mode: SlideTextLayout.AutoFit) {
+        update { item in
+            var layout = item.textLayout ?? .init()
+            layout.autoFit = mode == .grow ? nil : mode
+            item.textLayout = layout == .init() ? nil : layout
+        }
+    }
+}
+
+struct CanvasMiniToolbar: View {
+    static let defaultSize = CGSize(width: 348, height: 34)
+
+    static func placement(
+        for selectionRect: CGRect,
+        objectOrigin: CGPoint,
+        canvasSize: CGSize,
+        toolbarSize: CGSize = defaultSize
+    ) -> CGPoint {
+        let global = selectionRect.offsetBy(dx: objectOrigin.x, dy: objectOrigin.y)
+        let halfW = toolbarSize.width / 2
+        let halfH = toolbarSize.height / 2
+        let minX = min(canvasSize.width / 2, 6 + halfW)
+        let maxX = max(minX, canvasSize.width - 6 - halfW)
+        let clampedX = min(maxX, max(minX, global.midX))
+
+        let aboveY = global.minY - 8 - halfH
+        let minY = min(canvasSize.height / 2, 6 + halfH)
+        let maxY = max(minY, canvasSize.height - 6 - halfH)
+        let chosenY: CGFloat
+        if aboveY - halfH >= 6 {
+            chosenY = aboveY
+        } else {
+            chosenY = min(maxY, global.maxY + 8 + halfH)
+        }
+        return CGPoint(x: clampedX, y: min(maxY, max(minY, chosenY)))
+    }
+
+    let object: SlideObject
+    let ranges: [Range<Int>]
+    let formatCharacters: ((inout SlideTextRun) -> Void) -> Void
+    let stepSize: (Bool) -> Void
+    let toggleBullet: () -> Void
+    let paintReady: Bool
+    let paint: () -> Void
+
+    private var nonEmptyRanges: [Range<Int>] { ranges.filter { !$0.isEmpty } }
+    private var styles: [SlideTextRun] {
+        let list = object.formattingStyles(in: nonEmptyRanges)
+        return list.isEmpty ? [object.baseTextStyle] : list
+    }
+    private var primary: SlideTextRun { styles.first ?? object.baseTextStyle }
+    private var size: Double { primary.size ?? object.fontSize }
+    private var paragraphs: [SlideParagraph] {
+        let all = object.paragraphStyles
+        return object.paragraphIndices(in: nonEmptyRanges).compactMap { all.indices.contains($0) ? all[$0] : nil }
+    }
+
+    private let quickColors: [(String, String)] = [
+        ("墨黑", Palette.ink),
+        ("红色", "D62637"),
+        ("蓝色", "2257BC"),
+        ("绿色", "287840"),
+        ("紫色", Palette.indigo),
+        ("白色", "FFFFFF")
+    ]
+
+    var body: some View {
+        HStack(spacing: 3) {
+            miniButton("减小字号", icon: "textformat.size.smaller") { stepSize(false) }
+            Text(size.formatted(.number.precision(.fractionLength(0...1))))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 22)
+            miniButton("增大字号", icon: "textformat.size.larger") { stepSize(true) }
+
+            divider
+
+            miniButton("粗体", icon: "bold", active: styles.allSatisfy(\.bold)) {
+                let next = !styles.allSatisfy(\.bold)
+                formatCharacters { $0.bold = next }
+            }
+            miniButton("斜体", icon: "italic", active: styles.allSatisfy { $0.characterStyle?.italic == true }) {
+                let next = !styles.allSatisfy { $0.characterStyle?.italic == true }
+                changeCharacter { $0.italic = next }
+            }
+            miniButton("下划线", icon: "underline", active: styles.allSatisfy { $0.characterStyle?.underline == true }) {
+                let next = !styles.allSatisfy { $0.characterStyle?.underline == true }
+                changeCharacter { $0.underline = next }
+            }
+            miniButton("删除线", icon: "strikethrough", active: styles.allSatisfy { $0.characterStyle?.strikethrough == true }) {
+                let next = !styles.allSatisfy { $0.characterStyle?.strikethrough == true }
+                changeCharacter { $0.strikethrough = next }
+            }
+
+            divider
+
+            HStack(spacing: 4) {
+                ForEach(quickColors.indices, id: \.self) { idx in
+                    let (name, hex) = quickColors[idx]
+                    Button {
+                        formatCharacters { $0.color = hex }
+                    } label: {
+                        Circle()
+                            .fill(Color(nsColor: Palette.color(hex)))
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.28), lineWidth: 1))
+                            .frame(width: 13, height: 13)
+                    }
+                    .buttonStyle(.plain)
+                    .help("文字颜色：\(name)")
+                    .accessibilityLabel("文字颜色：\(name)")
+                }
+            }
+            .padding(.horizontal, 2)
+
+            let highlighted = styles.allSatisfy { $0.characterStyle?.highlight != nil }
+            miniButton(highlighted ? "取消高亮" : "黄色高亮", icon: "highlighter", active: highlighted) {
+                changeCharacter { $0.highlight = highlighted ? nil : "FFE766" }
+            }
+
+            divider
+
+            let bulleted = !paragraphs.isEmpty && paragraphs.allSatisfy { $0.hasList(numbered: false) }
+            miniButton("项目符号", icon: "list.bullet", active: bulleted, action: toggleBullet)
+            miniButton("格式刷", icon: "paintbrush", active: paintReady, action: paint)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+        .accessibilityIdentifier("canvas-mini-toolbar")
+    }
+
+    private var divider: some View {
+        Divider().frame(height: 16).padding(.horizontal, 2)
+    }
+
+    private func miniButton(_ title: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 22, height: 22)
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .background(active ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private func changeCharacter(_ transform: @escaping (inout SlideCharacterStyle) -> Void) {
+        formatCharacters { run in
+            var value = run.characterStyle ?? .init()
+            transform(&value)
+            run.characterStyle = value == .init() ? nil : value
         }
     }
 }

@@ -45,7 +45,7 @@ enum ClassroomExport {
                     page.objects.filter { $0.decorationSource == nil }
                 }
                 let before = content(pages.0), after = content(pages.1)
-                if before.filter({ $0.kind == .text }).map(\.text) != after.filter({ $0.kind == .text }).map(\.text) {
+                if before.filter({ $0.hasRenderedText }).map(\.text) != after.filter({ $0.hasRenderedText }).map(\.text) {
                     flags.append("正文")
                 }
                 if before.compactMap({ $0.table?.cells.map(\.text) }) != after.compactMap({ $0.table?.cells.map(\.text) }) {

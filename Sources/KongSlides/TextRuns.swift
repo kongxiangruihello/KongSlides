@@ -450,3 +450,373 @@ extension SlideObject {
         return true
     }
 }
+
+struct RichTextClipboardFragment: Codable, Equatable {
+    static let pasteboardTypeName = "com.kongslides.clipboard.richtext"
+    var text: String
+    var runs: [SlideTextRun]
+    var paragraphs: [SlideParagraph]
+}
+
+struct DeckReplaceSummary: Equatable {
+    var count = 0
+    var firstSlideID: UUID?
+    var firstObjectID: UUID?
+    var firstTableCellID: String?
+    var firstRange: Range<Int>?
+}
+
+extension SlideObject {
+    func extractRichFragment(in range: Range<Int>) -> RichTextClipboardFragment {
+        let total = text.utf16.count
+        let lower = min(max(0, range.lowerBound), total)
+        let upper = min(max(lower, range.upperBound), total)
+        let clamped = lower..<upper
+        let subtext = (text as NSString).substring(with: NSRange(location: clamped.lowerBound, length: clamped.count))
+        let base = baseTextStyle
+        var extractedRuns: [SlideTextRun] = []
+        var offset = 0
+        for (piece, maybeRun) in textSegments(in: clamped) {
+            let len = piece.utf16.count
+            guard len > 0 else { continue }
+            var resolved = maybeRun ?? base
+            resolved.size = resolved.size ?? fontSize
+            if resolved.fontName == nil && resolved.usesSystemFont == nil {
+                resolved.usesSystemFont = true
+            }
+            if let last = extractedRuns.indices.last,
+               extractedRuns[last].end == offset,
+               extractedRuns[last].matchesStyle(resolved) {
+                extractedRuns[last].length += len
+            } else {
+                resolved.start = offset
+                resolved.length = len
+                extractedRuns.append(resolved)
+            }
+            offset += len
+        }
+        let lines = paragraphLineRanges()
+        let styles = paragraphStyles
+        let startPara = lines.firstIndex(where: { clamped.lowerBound <= $0.range.upperBound }) ?? max(0, styles.count - 1)
+        let sliceLines = subtext.components(separatedBy: "\n")
+        let extractedParagraphs: [SlideParagraph] = sliceLines.indices.map { idx in
+            let sourceIndex = min(max(0, startPara + idx), max(0, styles.count - 1))
+            return styles.indices.contains(sourceIndex) ? styles[sourceIndex] : .init()
+        }
+        return RichTextClipboardFragment(text: subtext, runs: extractedRuns, paragraphs: extractedParagraphs)
+    }
+
+    @discardableResult
+    mutating func insertingRichFragment(_ fragment: RichTextClipboardFragment, replacing range: Range<Int>) -> Int {
+        let total = text.utf16.count
+        let lower = min(max(0, range.lowerBound), total)
+        let upper = min(max(lower, range.upperBound), total)
+        let clamped = lower..<upper
+        let oldLines = paragraphLineRanges()
+        let oldParagraphs = paragraphStyles
+        let wasEmpty = text.isEmpty
+        let startPara = oldLines.firstIndex(where: { clamped.lowerBound <= $0.range.upperBound }) ?? max(0, oldParagraphs.count - 1)
+        let endPara = oldLines.firstIndex(where: { clamped.upperBound <= $0.range.upperBound }) ?? max(0, oldParagraphs.count - 1)
+        let atStartOfPara = oldLines.indices.contains(startPara) && oldLines[startPara].range.lowerBound == clamped.lowerBound
+        let atEndOfPara = oldLines.indices.contains(endPara) && oldLines[endPara].range.upperBound == clamped.upperBound
+
+        let base = baseTextStyle
+        var builtText = ""
+        var builtRuns: [SlideTextRun] = []
+        var cursor = 0
+
+        func sanitize(_ style: SlideTextRun) -> SlideTextRun {
+            var clean = style
+            if let size = clean.size {
+                clean.size = min(200, max(8, size))
+            }
+            clean.baseline = min(1, max(-1, clean.baseline))
+            if clean.color.utf8.count != 6 || Int(clean.color, radix: 16) == nil {
+                clean.color = base.color
+            }
+            if var charStyle = clean.characterStyle {
+                charStyle.baseline = min(1, max(-1, charStyle.baseline))
+                charStyle.spacing = min(40, max(-40, charStyle.spacing))
+                if let hl = charStyle.highlight, (hl.utf8.count != 6 || Int(hl, radix: 16) == nil) {
+                    charStyle.highlight = nil
+                }
+                clean.characterStyle = charStyle == .init() ? nil : charStyle
+            }
+            if base.fontName == nil && clean.fontName == nil {
+                clean.usesSystemFont = nil
+            }
+            return clean
+        }
+
+        func appendPiece(_ piece: String, style: SlideTextRun?) {
+            let len = piece.utf16.count
+            guard len > 0 else { return }
+            builtText += piece
+            if let raw = style {
+                var clean = sanitize(raw)
+                if !clean.matchesStyle(base) {
+                    if let last = builtRuns.indices.last,
+                       builtRuns[last].end == cursor,
+                       builtRuns[last].matchesStyle(clean) {
+                        builtRuns[last].length += len
+                    } else {
+                        clean.start = cursor
+                        clean.length = len
+                        builtRuns.append(clean)
+                    }
+                }
+            }
+            cursor += len
+        }
+
+        for (piece, style) in textSegments(in: 0..<clamped.lowerBound) {
+            appendPiece(piece, style: style)
+        }
+
+        let fragNS = fragment.text as NSString
+        let fragTotal = fragNS.length
+        var fragOffset = 0
+        let sortedRuns = fragment.runs.sorted { $0.start < $1.start }
+        for run in sortedRuns where run.length > 0 && run.end > 0 && run.start < fragTotal {
+            let s = max(fragOffset, run.start)
+            let e = min(fragTotal, run.end)
+            if s > fragOffset {
+                appendPiece(fragNS.substring(with: NSRange(location: fragOffset, length: s - fragOffset)), style: nil)
+            }
+            if e > s {
+                appendPiece(fragNS.substring(with: NSRange(location: s, length: e - s)), style: run)
+            }
+            fragOffset = max(fragOffset, e)
+        }
+        if fragOffset < fragTotal {
+            appendPiece(fragNS.substring(with: NSRange(location: fragOffset, length: fragTotal - fragOffset)), style: nil)
+        }
+
+        for (piece, style) in textSegments(in: clamped.upperBound..<total) {
+            appendPiece(piece, style: style)
+        }
+
+        text = builtText
+        textRuns = builtRuns.isEmpty ? nil : builtRuns
+
+        let fragLines = fragment.text.components(separatedBy: "\n")
+        let k = fragLines.count
+        var mergedParagraphs: [SlideParagraph] = []
+        if startPara > 0 {
+            mergedParagraphs.append(contentsOf: oldParagraphs.prefix(startPara))
+        }
+        func fragParagraph(_ idx: Int) -> SlideParagraph {
+            fragment.paragraphs.indices.contains(idx) ? fragment.paragraphs[idx] : .init()
+        }
+        if k == 1 {
+            let chosen = (wasEmpty && !fragment.paragraphs.isEmpty) ? fragParagraph(0) :
+                (oldParagraphs.indices.contains(startPara) ? oldParagraphs[startPara] : .init())
+            mergedParagraphs.append(chosen)
+        } else {
+            let firstPara = (wasEmpty || atStartOfPara) ? fragParagraph(0) :
+                (oldParagraphs.indices.contains(startPara) ? oldParagraphs[startPara] : fragParagraph(0))
+            mergedParagraphs.append(firstPara)
+            if k > 2 {
+                for mid in 1..<(k - 1) {
+                    mergedParagraphs.append(fragParagraph(mid))
+                }
+            }
+            let endExisting = oldParagraphs.indices.contains(endPara) ? oldParagraphs[endPara] : .init()
+            let lastPara = (wasEmpty || atEndOfPara || endExisting == .init()) ? fragParagraph(k - 1) : endExisting
+            mergedParagraphs.append(lastPara)
+        }
+        if endPara + 1 < oldParagraphs.count {
+            mergedParagraphs.append(contentsOf: oldParagraphs[(endPara + 1)...])
+        }
+
+        let expectedLineCount = text.components(separatedBy: "\n").count
+        if mergedParagraphs.count < expectedLineCount {
+            mergedParagraphs.append(contentsOf: repeatElement(SlideParagraph(), count: expectedLineCount - mergedParagraphs.count))
+        } else if mergedParagraphs.count > expectedLineCount {
+            mergedParagraphs = Array(mergedParagraphs.prefix(expectedLineCount))
+        }
+
+        if textLayout != nil || mergedParagraphs.contains(where: { $0 != .init() }) {
+            var layout = textLayout ?? .init()
+            layout.paragraphs = mergedParagraphs
+            textLayout = layout
+            renumberAllLists()
+        }
+        return clamped.lowerBound + fragTotal
+    }
+
+    mutating func replaceOccurrences(of query: String, with replacement: String, firstOnly: Bool = false) -> (count: Int, firstRange: Range<Int>?) {
+        guard !query.isEmpty, !text.isEmpty else { return (0, nil) }
+        let source = text as NSString
+        let total = source.length
+        var matches: [Range<Int>] = []
+        var searchStart = 0
+        while searchStart < total {
+            let found = source.range(of: query, options: [.caseInsensitive],
+                                     range: NSRange(location: searchStart, length: total - searchStart),
+                                     locale: .current)
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            matches.append(found.location..<NSMaxRange(found))
+            if firstOnly { break }
+            searchStart = NSMaxRange(found)
+        }
+        guard !matches.isEmpty else { return (0, nil) }
+
+        let oldLineCount = text.components(separatedBy: "\n").count
+        var result = ""
+        var runs: [SlideTextRun] = []
+        var offset = 0
+        var cursor = 0
+        var firstReplacedRange: Range<Int>?
+
+        func appendSegment(_ piece: String, style: SlideTextRun?) {
+            let len = piece.utf16.count
+            guard len > 0 else { return }
+            result += piece
+            if var run = style {
+                if let last = runs.indices.last, runs[last].end == offset, runs[last].matchesStyle(run) {
+                    runs[last].length += len
+                } else {
+                    run.start = offset
+                    run.length = len
+                    runs.append(run)
+                }
+            }
+            offset += len
+        }
+
+        for match in matches {
+            for (piece, style) in textSegments(in: cursor..<match.lowerBound) {
+                appendSegment(piece, style: style)
+            }
+            let leadStyle = textSegments(in: match).first?.1
+            let repStart = offset
+            appendSegment(replacement, style: leadStyle)
+            if firstReplacedRange == nil {
+                firstReplacedRange = repStart..<offset
+            }
+            cursor = match.upperBound
+        }
+        for (piece, style) in textSegments(in: cursor..<total) {
+            appendSegment(piece, style: style)
+        }
+
+        text = result
+        textRuns = runs.isEmpty ? nil : runs
+        let newLineCount = text.components(separatedBy: "\n").count
+        if newLineCount != oldLineCount, var layout = textLayout, !layout.paragraphs.isEmpty {
+            layout.paragraphs = paragraphStyles
+            textLayout = layout
+            renumberAllLists()
+        }
+        return (matches.count, firstReplacedRange)
+    }
+}
+
+extension Deck {
+    mutating func replaceOccurrences(
+        of query: String,
+        with replacement: String,
+        onSlide slideID: UUID? = nil,
+        firstOnly: Bool = false,
+        targetObjectID: UUID? = nil,
+        targetCellID: String? = nil
+    ) -> DeckReplaceSummary {
+        var summary = DeckReplaceSummary()
+        guard !query.isEmpty else { return summary }
+
+        func record(slide: UUID, object: UUID?, cell: String?, range: Range<Int>?, added: Int) {
+            guard added > 0 else { return }
+            if summary.count == 0 {
+                summary.firstSlideID = slide
+                summary.firstObjectID = object
+                summary.firstTableCellID = cell
+                summary.firstRange = range
+            }
+            summary.count += added
+        }
+
+        for sIdx in slides.indices {
+            if let slideID, slides[sIdx].id != slideID { continue }
+            let currentSlideID = slides[sIdx].id
+            for oIdx in slides[sIdx].objects.indices {
+                let obj = slides[sIdx].objects[oIdx]
+                if obj.isLocked || obj.decorationSource != nil || obj.sourcePreview == true { continue }
+                if let targetObjectID, obj.id != targetObjectID { continue }
+
+                switch obj.kind {
+                case .text:
+                    guard targetCellID == nil else { continue }
+                    var edited = obj
+                    let outcome = edited.replaceOccurrences(of: query, with: replacement, firstOnly: firstOnly)
+                    if outcome.count > 0 {
+                        slides[sIdx].objects[oIdx] = edited
+                        record(slide: currentSlideID, object: obj.id, cell: nil, range: outcome.firstRange, added: outcome.count)
+                        if firstOnly { return summary }
+                    }
+                case .rectangle:
+                    guard targetCellID == nil, obj.hasShapeText == true, !obj.text.isEmpty else { continue }
+                    var renderObj = obj.asTextRenderObject
+                    let outcome = renderObj.replaceOccurrences(of: query, with: replacement, firstOnly: firstOnly)
+                    if outcome.count > 0 {
+                        var updated = obj
+                        updated.syncFromTextRenderObject(renderObj)
+                        slides[sIdx].objects[oIdx] = updated
+                        record(slide: currentSlideID, object: obj.id, cell: nil, range: outcome.firstRange, added: outcome.count)
+                        if firstOnly { return summary }
+                    }
+                case .table:
+                    guard var table = obj.table else { continue }
+                    var tableChanged = false
+                    for cIdx in table.cells.indices {
+                        if let targetCellID, table.cells[cIdx].id != targetCellID { continue }
+                        var cellObj = table.cells[cIdx].textObject
+                        let outcome = cellObj.replaceOccurrences(of: query, with: replacement, firstOnly: firstOnly)
+                        if outcome.count > 0 {
+                            table.cells[cIdx].applyTextObject(cellObj)
+                            tableChanged = true
+                            record(slide: currentSlideID, object: obj.id, cell: table.cells[cIdx].id, range: outcome.firstRange, added: outcome.count)
+                            if firstOnly {
+                                slides[sIdx].objects[oIdx].table = table
+                                return summary
+                            }
+                        }
+                    }
+                    if tableChanged {
+                        slides[sIdx].objects[oIdx].table = table
+                    }
+                case .image, .connector:
+                    break
+                }
+            }
+
+            if targetObjectID == nil && targetCellID == nil && !slides[sIdx].speakerNotes.isEmpty {
+                let notesSource = slides[sIdx].speakerNotes as NSString
+                let total = notesSource.length
+                var searchStart = 0
+                var rebuilt = ""
+                var cursor = 0
+                var matches = 0
+                while searchStart < total {
+                    let found = notesSource.range(of: query, options: [.caseInsensitive],
+                                                  range: NSRange(location: searchStart, length: total - searchStart),
+                                                  locale: .current)
+                    guard found.location != NSNotFound, found.length > 0 else { break }
+                    rebuilt += notesSource.substring(with: NSRange(location: cursor, length: found.location - cursor))
+                    rebuilt += replacement
+                    cursor = NSMaxRange(found)
+                    matches += 1
+                    if firstOnly { break }
+                    searchStart = cursor
+                }
+                if matches > 0 {
+                    rebuilt += notesSource.substring(with: NSRange(location: cursor, length: total - cursor))
+                    slides[sIdx].speakerNotes = rebuilt
+                    record(slide: currentSlideID, object: nil, cell: nil, range: nil, added: matches)
+                    if firstOnly { return summary }
+                }
+            }
+        }
+        return summary
+    }
+}

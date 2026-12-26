@@ -5,23 +5,36 @@ struct SlideSearchHit {
     let before: String
     let match: String
     let after: String
+    var objectID: UUID? = nil
+    var tableCellID: String? = nil
+    var matchRange: Range<Int>? = nil
 
     static func first(on slide: Slide, query: String) -> Self? {
         guard !query.isEmpty else { return nil }
-        func hit(_ value: String, field: String) -> Self? {
+        func hit(_ value: String, field: String, objectID: UUID? = nil, tableCellID: String? = nil) -> Self? {
             guard let range = value.range(of: query, options: .caseInsensitive, locale: .current) else { return nil }
             let prefix = value[..<range.lowerBound].suffix(15)
             let suffix = value[range.upperBound...].prefix(23)
+            let nsRange = NSRange(range, in: value)
+            let utf16Range = nsRange.location..<NSMaxRange(nsRange)
             return Self(field: field, before: (prefix.count > 14 ? "…" : "") + String(prefix.suffix(14)),
-                        match: String(value[range]), after: String(suffix.prefix(22)) + (suffix.count > 22 ? "…" : ""))
+                        match: String(value[range]), after: String(suffix.prefix(22)) + (suffix.count > 22 ? "…" : ""),
+                        objectID: objectID, tableCellID: tableCellID, matchRange: utf16Range)
         }
+        let titleObject = slide.objects.first {
+            $0.hasRenderedText && $0.decorationSource == nil && $0.isCourseFooter != true && $0.sourcePreview != true
+        }
+        if let first = titleObject, let match = hit(first.text, field: "标题", objectID: first.id) { return match }
         if let match = hit(slide.title, field: "标题") { return match }
         if let match = hit(slide.section, field: "章节") { return match }
         for object in slide.objects {
-            if object.kind == .text, let match = hit(object.text, field: "正文") { return match }
+            if object.hasRenderedText,
+               let match = hit(object.text, field: object.kind == .rectangle ? "形状" : "正文", objectID: object.id) {
+                return match
+            }
             if let table = object.table {
                 for cell in table.cells {
-                    if let match = hit(cell.text, field: "表格") { return match }
+                    if let match = hit(cell.text, field: "表格", objectID: object.id, tableCellID: cell.id) { return match }
                 }
             }
         }
@@ -109,7 +122,7 @@ final class SlideDirectory {
                             values += [citation.reference, citation.quotation, citation.commentary]
                         }
                         for object in slide.objects {
-                            if object.kind == .text { values.append(object.text) }
+                            if object.hasRenderedText { values.append(object.text) }
                             if let table = object.table { values.append(contentsOf: table.cells.map(\.text)) }
                         }
                         fields[slide.id] = values.joined(separator: "\n")

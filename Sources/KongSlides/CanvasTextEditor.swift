@@ -13,6 +13,9 @@ private final class ListTextView: NSTextView {
     var verticalAnchor: String?
     private var verticalOffset: CGFloat = 0
     var onSelectionMouseUp: (() -> Void)?
+    var onSelectionAnchor: ((CGRect?) -> Void)?
+    var onCopyRichFragment: ((Range<Int>) -> Data?)?
+    var onPasteRichFragment: ((Data, Range<Int>) -> Bool)?
 
     override var textContainerOrigin: NSPoint {
         NSPoint(x: CGFloat(boxInsets.left), y: CGFloat(boxInsets.top) + verticalOffset)
@@ -26,11 +29,67 @@ private final class ListTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         refreshVerticalAnchor()
+        onSelectionAnchor?(nil)
     }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         onSelectionMouseUp?()
+        onSelectionAnchor?(selectionBoundingRect())
+    }
+
+    override func copy(_ sender: Any?) {
+        let sel = selectedRange()
+        super.copy(sender)
+        if sel.length > 0, let data = onCopyRichFragment?(sel.location..<NSMaxRange(sel)) {
+            NSPasteboard.general.setData(data, forType: NSPasteboard.PasteboardType(RichTextClipboardFragment.pasteboardTypeName))
+        }
+    }
+
+    override func cut(_ sender: Any?) {
+        let sel = selectedRange()
+        let richData = sel.length > 0 ? onCopyRichFragment?(sel.location..<NSMaxRange(sel)) : nil
+        super.cut(sender)
+        if let richData {
+            NSPasteboard.general.setData(richData, forType: NSPasteboard.PasteboardType(RichTextClipboardFragment.pasteboardTypeName))
+        }
+        onSelectionAnchor?(nil)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        let richType = NSPasteboard.PasteboardType(RichTextClipboardFragment.pasteboardTypeName)
+        if let data = pb.data(forType: richType),
+           let plain = pb.string(forType: .string),
+           let decoded = try? JSONDecoder().decode(RichTextClipboardFragment.self, from: data),
+           decoded.text == plain {
+            let sel = selectedRange()
+            if onPasteRichFragment?(data, sel.location..<NSMaxRange(sel)) == true {
+                onSelectionAnchor?(nil)
+                return
+            }
+        }
+        super.pasteAsPlainText(sender)
+        onSelectionAnchor?(nil)
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        super.pasteAsPlainText(sender)
+        onSelectionAnchor?(nil)
+    }
+
+    func selectionBoundingRect() -> CGRect? {
+        let sel = selectedRange()
+        guard sel.length > 0,
+              let layoutManager, let textContainer, let textStorage,
+              NSMaxRange(sel) <= textStorage.length else { return nil }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: sel, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return nil }
+        let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        guard !rect.isNull, !rect.isEmpty else { return nil }
+        let origin = textContainerOrigin
+        return rect.offsetBy(dx: origin.x, dy: origin.y)
     }
 
     func syncContainerGeometry() {
@@ -110,12 +169,18 @@ struct CanvasTextEditor: NSViewRepresentable {
     let selectAll: Bool
     var initialClick: CGPoint? = nil
     var placeCaretAtEnd: Bool = false
+    var initialSelection: Range<Int>? = nil
     var requestedCaret: Int? = nil
+    var requestedSelection: Range<Int>? = nil
     var typingStyle: SlideTextRun? = nil
     let edit: (String, Int) -> Void
     let select: ([Range<Int>]) -> Void
     var smartCommand: (CanvasTextSmartCommand) -> Bool = { _ in false }
     var selectionMouseUp: () -> Void = {}
+    var selectionAnchorChanged: (CGRect?) -> Void = { _ in }
+    var tableTabNavigation: ((Bool) -> Bool)? = nil
+    var copyRichFragment: ((Range<Int>) -> Data?)? = nil
+    var pasteRichFragment: ((Data, Range<Int>) -> Bool)? = nil
     let finish: () -> Void
     var cancel: (() -> Void)? = nil
 
@@ -125,6 +190,7 @@ struct CanvasTextEditor: NSViewRepresentable {
         var rendered: SlideObject?
         var scale: CGFloat?
         var appliedCaretRequest: Int?
+        var appliedSelectionRequest: Range<Int>?
         var renderedTypingStyle: SlideTextRun?
 
         init(_ editor: CanvasTextEditor) { self.editor = editor }
@@ -147,21 +213,32 @@ struct CanvasTextEditor: NSViewRepresentable {
                 let style = editor.object.caretTextStyle(at: caret.lowerBound)
                 view.typingAttributes = SlideText.editorAttributes(style, fallback: editor.object, scale: editor.scale)
             }
+            if ranges.allSatisfy(\.isEmpty) {
+                editor.selectionAnchorChanged(nil)
+            }
             editor.select(ranges)
         }
 
         func textDidEndEditing(_ notification: Notification) {
             guard !updating else { return }
+            editor.selectionAnchorChanged(nil)
             editor.finish()
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             switch selector {
             case #selector(NSResponder.cancelOperation(_:)):
+                editor.selectionAnchorChanged(nil)
                 (editor.cancel ?? editor.finish)()
                 return true
+            case #selector(NSResponder.insertLineBreak(_:)):
+                textView.insertText("\u{2028}", replacementRange: textView.selectedRange())
+                return true
             case #selector(NSResponder.insertNewline(_:)):
-                guard !NSEvent.modifierFlags.contains(.shift) else { return false }
+                if NSEvent.modifierFlags.contains(.shift) {
+                    textView.insertText("\u{2028}", replacementRange: textView.selectedRange())
+                    return true
+                }
                 let selected = textView.selectedRange()
                 if selected.length == 0, editor.smartCommand(.emptyListReturn(selected.location)) {
                     return true
@@ -174,6 +251,9 @@ struct CanvasTextEditor: NSViewRepresentable {
                 }
                 return false
             case #selector(NSResponder.insertTab(_:)):
+                if let navigate = editor.tableTabNavigation, navigate(true) {
+                    return true
+                }
                 let ranges = currentRanges(textView)
                 let selected = textView.selectedRange()
                 let object = editor.object
@@ -189,6 +269,9 @@ struct CanvasTextEditor: NSViewRepresentable {
                 }
                 return false
             case #selector(NSResponder.insertBacktab(_:)):
+                if let navigate = editor.tableTabNavigation, navigate(false) {
+                    return true
+                }
                 return editor.smartCommand(.indent(currentRanges(textView), false))
             default:
                 return false
@@ -218,17 +301,27 @@ struct CanvasTextEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.delegate = context.coordinator
         view.onSelectionMouseUp = { context.coordinator.editor.selectionMouseUp() }
+        view.onSelectionAnchor = { context.coordinator.editor.selectionAnchorChanged($0) }
+        view.onCopyRichFragment = { context.coordinator.editor.copyRichFragment?($0) }
+        view.onPasteRichFragment = { context.coordinator.editor.pasteRichFragment?($0, $1) ?? false }
         view.setAccessibilityLabel("编辑幻灯片文本")
         updateNSView(scroll, context: context)
         let clickPoint = initialClick
         let shouldSelectAll = selectAll
         let caretAtEnd = placeCaretAtEnd
+        let targetSelection = initialSelection
         DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
             guard let view, let window = view.window else { return }
             view.syncContainerGeometry()
             window.makeFirstResponder(view)
             let length = view.textStorage?.length ?? 0
-            if shouldSelectAll {
+            if let targetSelection {
+                let lower = min(max(0, targetSelection.lowerBound), length)
+                let upper = min(max(lower, targetSelection.upperBound), length)
+                let nsRange = NSRange(location: lower, length: upper - lower)
+                view.setSelectedRange(nsRange)
+                view.scrollRangeToVisible(nsRange)
+            } else if shouldSelectAll {
                 view.selectAll(nil)
             } else if let clickPoint {
                 let target = view.characterIndex(at: clickPoint)
@@ -248,13 +341,17 @@ struct CanvasTextEditor: NSViewRepresentable {
         coordinator.editor = self
         guard let view = scroll.documentView as? ListTextView, let storage = view.textStorage, !view.hasMarkedText() else { return }
         view.onSelectionMouseUp = { coordinator.editor.selectionMouseUp() }
+        view.onSelectionAnchor = { coordinator.editor.selectionAnchorChanged($0) }
+        view.onCopyRichFragment = { coordinator.editor.copyRichFragment?($0) }
+        view.onPasteRichFragment = { coordinator.editor.pasteRichFragment?($0, $1) ?? false }
         if coordinator.renderedTypingStyle != typingStyle {
             coordinator.renderedTypingStyle = typingStyle
             let activeStyle = typingStyle ?? object.caretTextStyle(at: view.selectedRange().location)
             view.typingAttributes = SlideText.editorAttributes(activeStyle, fallback: object, scale: scale)
         }
         let needsCaretSync = requestedCaret != nil && coordinator.appliedCaretRequest != requestedCaret
-        guard coordinator.rendered != object || coordinator.scale != scale || needsCaretSync else { return }
+        let needsSelectionSync = requestedSelection != nil && coordinator.appliedSelectionRequest != requestedSelection
+        guard coordinator.rendered != object || coordinator.scale != scale || needsCaretSync || needsSelectionSync else { return }
         coordinator.updating = true
         defer { coordinator.updating = false }
         coordinator.rendered = object
@@ -293,12 +390,20 @@ struct CanvasTextEditor: NSViewRepresentable {
         }
         view.refreshVerticalAnchor()
         let selections: [NSValue]
-        if let requestedCaret {
+        if let requestedSelection {
+            coordinator.appliedSelectionRequest = requestedSelection
+            coordinator.appliedCaretRequest = nil
+            let lower = min(max(0, requestedSelection.lowerBound), storage.length)
+            let upper = min(max(lower, requestedSelection.upperBound), storage.length)
+            selections = [NSValue(range: NSRange(location: lower, length: upper - lower))]
+        } else if let requestedCaret {
             coordinator.appliedCaretRequest = requestedCaret
+            coordinator.appliedSelectionRequest = nil
             let clamped = min(max(0, requestedCaret), storage.length)
             selections = [NSValue(range: NSRange(location: clamped, length: 0))]
         } else {
             coordinator.appliedCaretRequest = nil
+            coordinator.appliedSelectionRequest = nil
             let clamped = previous.map { value -> NSValue in
                 let r = value.rangeValue
                 let loc = min(max(0, r.location), storage.length)

@@ -22,6 +22,15 @@ struct SlideTable: Codable, Equatable {
                         textLayout: layout, textRuns: runs)
         }
 
+        mutating func applyTextObject(_ edited: SlideObject) {
+            text = edited.text
+            fontSize = min(200, max(8, edited.fontSize))
+            bold = edited.bold
+            color = edited.color
+            layout = edited.textLayout
+            runs = edited.textRuns
+        }
+
         mutating func replaceText(with value: String) {
             var object = textObject
             object.replaceText(with: value)
@@ -70,6 +79,46 @@ struct SlideTable: Codable, Equatable {
         return tracks.reduce(into: [0.0]) { edges, track in
             edges.append((edges.last ?? 0) + track * scale)
         }
+    }
+
+    func cellFrame(for cellID: String, width: Double, height: Double) -> CGRect? {
+        guard occupancy != nil, let cell = cells.first(where: { $0.id == cellID }) else { return nil }
+        let colEdges = Self.edges(columns, across: width)
+        let rowEdges = Self.edges(rows, across: height)
+        guard colEdges.indices.contains(cell.column),
+              colEdges.indices.contains(cell.column + cell.columnSpan),
+              rowEdges.indices.contains(cell.row),
+              rowEdges.indices.contains(cell.row + cell.rowSpan) else { return nil }
+        return CGRect(
+            x: colEdges[cell.column],
+            y: rowEdges[cell.row],
+            width: max(1, colEdges[cell.column + cell.columnSpan] - colEdges[cell.column]),
+            height: max(1, rowEdges[cell.row + cell.rowSpan] - rowEdges[cell.row])
+        )
+    }
+
+    func cellAt(point: CGPoint, width: Double, height: Double) -> Cell? {
+        guard occupancy != nil, width > 0, height > 0 else { return cells.first }
+        let colEdges = Self.edges(columns, across: width)
+        let rowEdges = Self.edges(rows, across: height)
+        for cell in cells {
+            let rect = CGRect(
+                x: colEdges[cell.column],
+                y: rowEdges[cell.row],
+                width: colEdges[cell.column + cell.columnSpan] - colEdges[cell.column],
+                height: rowEdges[cell.row + cell.rowSpan] - rowEdges[cell.row]
+            )
+            if rect.contains(point) { return cell }
+        }
+        return cells.first
+    }
+
+    func adjacentCellID(from cellID: String, forward: Bool) -> String? {
+        let ordered = cells.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
+        guard let current = ordered.firstIndex(where: { $0.id == cellID }) else { return ordered.first?.id }
+        let next = current + (forward ? 1 : -1)
+        guard ordered.indices.contains(next) else { return nil }
+        return ordered[next].id
     }
 }
 

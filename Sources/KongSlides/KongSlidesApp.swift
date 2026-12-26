@@ -21,6 +21,8 @@ struct SlideSurface: View {
     let slide: Slide
     let images: [UUID: Data]
     var omittedObject: UUID? = nil
+    var omittedTableCell: String? = nil
+    var omitTextOnly = false
     var hiddenObjects: Set<UUID> = []
     var canvas: SlideCanvas = .widescreen
     var imageCache: SlideImageCache? = nil
@@ -35,7 +37,26 @@ struct SlideSurface: View {
             var imageTime = 0.0
             graphics.withCGContext { context in
                 var visible = slide
-                visible.objects.removeAll { $0.id == omittedObject || hiddenObjects.contains($0.id) }
+                if omitTextOnly, let omittedObject,
+                   let idx = visible.objects.firstIndex(where: { $0.id == omittedObject }) {
+                    switch visible.objects[idx].kind {
+                    case .rectangle:
+                        visible.objects[idx].hasShapeText = nil
+                    case .table:
+                        if let cellID = omittedTableCell,
+                           var table = visible.objects[idx].table,
+                           let cIdx = table.cells.firstIndex(where: { $0.id == cellID }) {
+                            table.cells[cIdx].text = ""
+                            table.cells[cIdx].runs = nil
+                            visible.objects[idx].table = table
+                        }
+                    default:
+                        visible.objects.remove(at: idx)
+                    }
+                    visible.objects.removeAll { hiddenObjects.contains($0.id) }
+                } else {
+                    visible.objects.removeAll { $0.id == omittedObject || hiddenObjects.contains($0.id) }
+                }
                 context.translateBy(x: 0, y: size.height)
                 context.scaleBy(x: size.width / canvas.width, y: -size.height / canvas.height)
                 SlideDrawing.draw(visible, images: images, in: context, canvas: canvas, motion: motion, minds:minds,
@@ -55,6 +76,12 @@ struct SlideSurface: View {
     }
 }
 
+private struct ActiveObjectDrag: Equatable {
+    var primaryID: UUID
+    var movingIDs: Set<UUID>
+    var delta: CGSize
+}
+
 struct EditorView: View {
     @Binding var document: SlidesDocument
     let session: EditorFileSession
@@ -62,7 +89,6 @@ struct EditorView: View {
     @State private var slideID: UUID?
     @State private var imageCache = SlideImageCache()
     @State private var directory = SlideDirectory()
-    @State private var scrollingCards = false
     @State private var showOpenTiming = false
     @State private var classroomSheet: ClassroomToolSheet?
     @State private var exportReceipt: ExportReceipt?
@@ -82,6 +108,7 @@ struct EditorView: View {
     @State private var objectName = ""
     @AppStorage("snapCanvasObjects") private var snapEnabled = true
     @State private var canvasSnap: CanvasSnap?
+    @State private var activeDrag: ActiveObjectDrag?
     @State private var draggingPage: UUID?
     @State private var pageDropTarget: UUID?
     @State private var pageDropAfter = false
@@ -128,11 +155,15 @@ struct EditorView: View {
     @State private var additionalObjects = Set<UUID>()
     @GestureState private var objectMarquee: CGRect?
     @State private var editingID: UUID?
+    @State private var editingTableCellID: String?
+    @State private var miniToolbarRect: CGRect?
     @State private var selectedTextRanges: [Range<Int>] = []
     @State private var selectNewText = false
     @State private var initialEditPoint: CGPoint?
+    @State private var initialEditSelection: Range<Int>?
     @State private var placeCaretAtEnd = false
     @State private var requestedCaretOffset: Int?
+    @State private var requestedEditSelection: Range<Int>?
     @State private var typingStyleOverride: SlideTextRun?
     @State private var linkedError: String?
     @State private var reviewMode: SlideReviewMode?
@@ -152,6 +183,9 @@ struct EditorView: View {
     @State private var inspectorDrag = 0.0
     @State private var search = ""
     @State private var finding = false
+    @State private var showReplaceBar = false
+    @State private var replaceInput = ""
+    @State private var replaceFeedback: String?
     private var findInput: String {
         get { session.findText }
         nonmutating set { session.findText = newValue }
@@ -185,7 +219,23 @@ struct EditorView: View {
     private var formattingObject: SlideObject? {
         guard selectedObjects.count == 1, let selection else { return nil }
         let object = slide.objects[selection]
-        return object.kind == .text && !object.isLocked ? object : nil
+        guard !object.isLocked else { return nil }
+        switch object.kind {
+        case .text:
+            return object
+        case .rectangle:
+            return (editingID == object.id || object.hasShapeText == true) ? object.asTextRenderObject : nil
+        case .table:
+            if editingID == object.id, let cellID = editingTableCellID,
+               let cell = object.table?.cells.first(where: { $0.id == cellID }) {
+                var cellObj = cell.textObject
+                cellObj.id = object.id
+                return cellObj
+            }
+            return nil
+        default:
+            return nil
+        }
     }
     private var activeTextRanges: [Range<Int>] {
         formattingObject.map { object in
@@ -248,9 +298,18 @@ struct EditorView: View {
             if finding {
                 documentFindBar
                 if let hit = directory.hit(slide, search: search) {
-                    (Text("第 \(index + 1) 页 · " + hit.field + "　" + hit.before)
-                        + Text(hit.match).bold().foregroundColor(.accentColor) + Text(hit.after))
-                        .font(.callout).lineLimit(1).padding(.bottom, 6)
+                    HStack(spacing: 10) {
+                        (Text("第 \(index + 1) 页 · " + hit.field + "　" + hit.before)
+                            + Text(hit.match).bold().foregroundColor(.accentColor) + Text(hit.after))
+                            .font(.callout).lineLimit(1)
+                        if hit.objectID != nil {
+                            Button("定位编辑") { jumpToSearchHit(hit) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .accessibilityIdentifier("find-locate-edit")
+                        }
+                    }
+                    .padding(.bottom, 6)
                 }
                 Divider()
             }
@@ -295,8 +354,15 @@ struct EditorView: View {
             if finding && session.findDirection != 0 { moveFind(session.findDirection) }
             else { openFind() }
         }
+        .onChange(of: session.findReplaceRequest) {
+            guard session.screen == .editor else { return }
+            openFind(withReplace: true)
+        }
         .onChange(of: session.pageJumpRequest) { pageJumpSheet = true }
         .onChange(of: session.pasteRequest) { if session.screen == .editor { _ = pasteSelection() } }
+        .onChange(of: session.pastePlainRequest) {
+            if session.screen == .editor { _ = pastePlainTextAsObject(.general) }
+        }
         .onChange(of: session.cutRequest) {
             guard session.screen == .editor else { return }
             let pages = selectedPages.isEmpty ? [slide.id] : selectedPages
@@ -549,27 +615,40 @@ struct EditorView: View {
             Button("取消", role: .cancel) { pendingDeletion = [] }
         } message: { Text("所选页面及其讲稿会一起移除。") }
         .onChange(of: slide.id) {
+            session.breakTypingCoalescing()
             previewPlayback.stop()
             imageCache.preload(deck, positions: [index + 1, index - 1])
             session.rememberPage(slide.id, for: documentIdentity)
             if selection == nil { objectID = nil }
             additionalObjects.removeAll()
             editingID = nil
+            editingTableCellID = nil
+            miniToolbarRect = nil
+            activeDrag = nil
             canvasSnap = nil
             locatedObject = nil
+            updateSidebarVisibleChapter()
         }
         .onChange(of: objectID) {
+            session.breakTypingCoalescing()
             if editingID != objectID {
                 editingID = nil
+                editingTableCellID = nil
+                miniToolbarRect = nil
                 selectedTextRanges = []
                 typingStyleOverride = nil
             }
         }
         .onChange(of: editingID) {
+            session.breakTypingCoalescing()
             typingStyleOverride = nil
             requestedCaretOffset = nil
+            requestedEditSelection = nil
+            miniToolbarRect = nil
             if editingID == nil {
+                editingTableCellID = nil
                 initialEditPoint = nil
+                initialEditSelection = nil
                 placeCaretAtEnd = false
             }
         }
@@ -945,6 +1024,10 @@ struct EditorView: View {
     }
 
     private func openFind() {
+        openFind(withReplace: false)
+    }
+
+    private func openFind(withReplace: Bool) {
         if !finding {
             if slideFilter != .all || !collapsedSections.isEmpty { pageToReveal = slide.id }
             findInput = search
@@ -952,12 +1035,16 @@ struct EditorView: View {
             slideFilter = .all
             finding = true
         }
+        if withReplace { showReplaceBar = true }
+        replaceFeedback = nil
         findFocused = true
     }
 
     private func closeFind() {
         findFocused = false
         finding = false
+        showReplaceBar = false
+        replaceFeedback = nil
         queuedFind = nil
         findPending = false
         slideFilter = search.isEmpty && savedFilter.includes(slide) ? savedFilter : .all
@@ -979,71 +1066,163 @@ struct EditorView: View {
                       reveal: true, keepFindFocus: findFocused)
     }
 
+    private func jumpToSearchHit(_ hit: SlideSearchHit) {
+        guard let targetID = hit.objectID,
+              let targetObj = slide.objects.first(where: { $0.id == targetID }),
+              !targetObj.isLocked else { return }
+        findFocused = false
+        chooseObject(targetID, extend: false)
+        locateOnCanvas(targetObj)
+        switch targetObj.kind {
+        case .text:
+            beginTextEditing(targetID, selectAll: false, clickPoint: nil, caretAtEnd: false, selection: hit.matchRange)
+        case .rectangle:
+            beginShapeTextEditing(targetID, clickPoint: nil, selection: hit.matchRange)
+        case .table:
+            if let cellID = hit.tableCellID {
+                beginTableCellEditing(targetID, cellID: cellID, selectAll: false, clickPoint: nil, selection: hit.matchRange)
+            }
+        default:
+            break
+        }
+    }
+
+    private func performInlineReplace(currentSlideOnly: Bool, firstOnly: Bool = false) {
+        let query = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        session.breakTypingCoalescing()
+        var updated = deck
+        let targetSlide: UUID? = currentSlideOnly ? slide.id : nil
+        let currentHit = currentSlideOnly && firstOnly ? directory.hit(slide, search: query) : nil
+        let summary = updated.replaceOccurrences(
+            of: query,
+            with: replaceInput,
+            onSlide: targetSlide,
+            firstOnly: firstOnly,
+            targetObjectID: currentHit?.objectID,
+            targetCellID: currentHit?.tableCellID
+        )
+        guard summary.count > 0 else {
+            replaceFeedback = "未找到可替换项"
+            return
+        }
+        document.deck = updated
+        replaceFeedback = "已替换 \(summary.count) 处"
+        let pages = updated.slides
+        if let refreshed = try? SlideDirectory.scan(pages, term: query) {
+            directory.install(refreshed, pages: pages, term: query)
+            search = query
+        }
+        if let targetPage = summary.firstSlideID, targetPage != slide.id {
+            selectPages([targetPage])
+        }
+        if firstOnly, summary.firstSlideID == slide.id,
+           let objID = summary.firstObjectID,
+           let obj = document.deck.slides[index].objects.first(where: { $0.id == objID }) {
+            locateOnCanvas(obj)
+        }
+    }
+
     private var documentFindBar: some View {
         let matches = search.isEmpty ? [] : directory.matching(deck.slides, filter: .all, search: search)
         let position = matches.firstIndex { $0.id == slide.id }
-        return HStack(spacing: 13) {
-            Button(action: closeFind) {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.system(size: 17))
-            }.help("关闭查找（Esc）").accessibilityLabel("关闭查找")
-            Text("查找").font(.headline)
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索整个课件", text: Binding(get: { findInput }, set: { findInput = $0 }))
-                    .textFieldStyle(.plain).focused($findFocused)
-                    .accessibilityIdentifier("document-find")
-                    .onSubmit { moveFind(1) }
-                    .onExitCommand(perform: closeFind)
-                    .onAppear { findFocused = true }
-                    .task(id: findInput) {
-                        let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !Task.isCancelled else { return }
-                        if queuedFind?.term != term { queuedFind = nil }
-                        findPending = !term.isEmpty && search != term
-                        guard !term.isEmpty else { search = ""; return }
-                        guard findPending else { return }
-                        do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-                        let pages = deck.slides
-                        let work = Task.detached(priority: .userInitiated) {
-                            try SlideDirectory.scan(pages, term: term)
+        return VStack(spacing: 6) {
+            HStack(spacing: 13) {
+                Button(action: closeFind) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.system(size: 17))
+                }.help("关闭查找（Esc）").accessibilityLabel("关闭查找")
+                Text("查找").font(.headline)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索整个课件", text: Binding(get: { findInput }, set: { findInput = $0; replaceFeedback = nil }))
+                        .textFieldStyle(.plain).focused($findFocused)
+                        .accessibilityIdentifier("document-find")
+                        .onSubmit { moveFind(1) }
+                        .onExitCommand(perform: closeFind)
+                        .onAppear { findFocused = true }
+                        .task(id: findInput) {
+                            let term = findInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !Task.isCancelled else { return }
+                            if queuedFind?.term != term { queuedFind = nil }
+                            findPending = !term.isEmpty && search != term
+                            guard !term.isEmpty else { search = ""; return }
+                            guard findPending else { return }
+                            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                            let pages = deck.slides
+                            let work = Task.detached(priority: .userInitiated) {
+                                try SlideDirectory.scan(pages, term: term)
+                            }
+                            let result = await withTaskCancellationHandler {
+                                try? await work.value
+                            } onCancel: { work.cancel() }
+                            guard !Task.isCancelled, finding, let result,
+                                  findInput.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+                            if pages == deck.slides { directory.install(result, pages: pages, term: term) }
+                            search = term
+                            findPending = false
+                            moveFind(queuedFind?.term == term ? queuedFind?.direction ?? 0 : 0)
                         }
-                        let result = await withTaskCancellationHandler {
-                            try? await work.value
-                        } onCancel: { work.cancel() }
-                        guard !Task.isCancelled, finding, let result,
-                              findInput.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
-                        if pages == deck.slides { directory.install(result, pages: pages, term: term) }
-                        search = term
-                        findPending = false
-                        moveFind(queuedFind?.term == term ? queuedFind?.direction ?? 0 : 0)
+                    if !findInput.isEmpty {
+                        Button { findInput = ""; search = ""; replaceFeedback = nil; findFocused = true } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.accessibilityLabel("清空搜索")
                     }
-                if !findInput.isEmpty {
-                    Button { findInput = ""; search = ""; findFocused = true } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.accessibilityLabel("清空搜索")
                 }
+                .font(.system(size: 18)).padding(.horizontal, 14).frame(height: 40)
+                .background(Color(nsColor: .textBackgroundColor), in: Capsule())
+                .overlay(Capsule().strokeBorder(findFocused ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: findFocused ? 2.5 : 1))
+                Text(findPending ? "查找中…" : search.isEmpty ? "" : matches.isEmpty ? "未找到" :
+                     position.map { "匹配 \($0 + 1) / \(matches.count)" } ?? "共 \(matches.count) 页匹配")
+                    .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                HStack(spacing: 12) {
+                    Button { moveFind(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 32) }
+                        .help("上一匹配页（⇧⌘G）").accessibilityLabel("上一匹配页")
+                    Button { moveFind(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 32) }
+                        .help("下一匹配页（⌘G）").accessibilityLabel("下一匹配页")
+                }.font(.title3).disabled(findPending || matches.isEmpty)
+                Button {
+                    showReplaceBar.toggle()
+                } label: {
+                    Label("替换", systemImage: showReplaceBar ? "chevron.up" : "arrow.2.squarepath")
+                        .font(.callout)
+                }
+                .help("展开或收起查找与替换（⌥⌘F）")
+                .accessibilityIdentifier("toggle-find-replace")
+                Divider().frame(height: 24)
+                Menu {
+                    Button(showReplaceBar ? "收起替换栏" : "展开替换栏（⌥⌘F）") { showReplaceBar.toggle() }
+                    Button("高级批量替换面板…") { closeFind(); classroomSheet = .replace }
+                    Button("关闭查找", action: closeFind)
+                } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多查找选项")
             }
-            .font(.system(size: 18)).padding(.horizontal, 14).frame(height: 40)
-            .background(Color(nsColor: .textBackgroundColor), in: Capsule())
-            .overlay(Capsule().strokeBorder(findFocused ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: findFocused ? 2.5 : 1))
-            Text(findPending ? "查找中…" : search.isEmpty ? "" : matches.isEmpty ? "未找到" :
-                 position.map { "匹配 \($0 + 1) / \(matches.count)" } ?? "共 \(matches.count) 页匹配")
-                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-            HStack(spacing: 12) {
-                Button { moveFind(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 32) }
-                    .help("上一匹配页（⇧⌘G）").accessibilityLabel("上一匹配页")
-                Button { moveFind(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 32) }
-                    .help("下一匹配页（⌘G）").accessibilityLabel("下一匹配页")
-            }.font(.title3).disabled(findPending || matches.isEmpty)
-            Divider().frame(height: 24)
-            Menu {
-                Button("查找与替换…") { closeFind(); classroomSheet = .replace }
-                Button("关闭查找", action: closeFind)
-            } label: { Image(systemName: "ellipsis") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多查找选项")
+            if showReplaceBar {
+                HStack(spacing: 10) {
+                    Text("替换为").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    TextField("输入替换内容（留空则删除匹配词）", text: $replaceInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                        .accessibilityIdentifier("document-replace-input")
+                        .onSubmit { performInlineReplace(currentSlideOnly: true, firstOnly: true) }
+                    Button("替换此项") { performInlineReplace(currentSlideOnly: true, firstOnly: true) }
+                        .buttonStyle(.bordered)
+                        .disabled(findInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("替换当前页") { performInlineReplace(currentSlideOnly: true, firstOnly: false) }
+                        .buttonStyle(.bordered)
+                        .disabled(findInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("全部替换") { performInlineReplace(currentSlideOnly: false, firstOnly: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(findInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let replaceFeedback {
+                        Text(replaceFeedback).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 30)
+            }
         }
         .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
-        .frame(maxWidth: 830)
+        .frame(maxWidth: 860)
     }
 
     private var filteredSlides: [Slide] {
@@ -1090,7 +1269,7 @@ struct EditorView: View {
             let isSelected = isCurrent || selectedPageIDs.contains(row.id)
             Button { chooseSidebarPage(row.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    PageThumbnail(input: .init(row, in: deck), scrolling: scrollingCards, cache: imageCache)
+                    PageThumbnail(input: .init(row, in: deck), cache: imageCache)
                         .equatable()
                         .frame(maxHeight: 156)
                         .clipShape(.rect(cornerRadius: 4))
@@ -1191,6 +1370,33 @@ struct EditorView: View {
         Task { @MainActor in session.recordFirstDraw(for: documentIdentity, at: time, imageTime: imageTime) }
     }
 
+    private var canvasSlide: Slide {
+        var current = liveGraphic?.slide ?? slide
+        if liveGraphic == nil, let drag = activeDrag {
+            let dx = Double(drag.delta.width)
+            let dy = Double(drag.delta.height)
+            for idx in current.objects.indices where drag.movingIDs.contains(current.objects[idx].id) {
+                current.objects[idx].x += dx
+                current.objects[idx].y += dy
+            }
+        }
+        return current
+    }
+
+    private var editingOmitsTextOnly: Bool {
+        guard liveGraphic == nil, let editingID,
+              let target = slide.objects.first(where: { $0.id == editingID }) else { return false }
+        return target.kind == .rectangle || target.kind == .table
+    }
+
+    private var highlightedCanvasObjectID: UUID? {
+        if let locatedObject { return locatedObject }
+        if finding, editingID == nil, !search.isEmpty {
+            return directory.hit(slide, search: search)?.objectID
+        }
+        return nil
+    }
+
     private var workspace: some View {
         GeometryReader { geometry in
             let scale = max(0.1, min((geometry.size.width - 48) / deck.pageCanvas.width,
@@ -1213,8 +1419,11 @@ struct EditorView: View {
             Color(nsColor: .underPageBackgroundColor)
                 .onTapGesture { clearObjectSelection() }
                 ZStack(alignment: .topLeading) {
-                    SlideSurface(slide: liveGraphic?.slide ?? slide, images: liveGraphic?.images ?? deck.images, omittedObject: editingID, hiddenObjects: hiddenObjects, canvas: deck.pageCanvas,
-                                 imageCache: liveGraphic == nil ? imageCache : nil, didDraw: awaitingFirstDraw ? firstCanvasDraw : nil)
+                    SlideSurface(slide: canvasSlide, images: liveGraphic?.images ?? deck.images,
+                                 omittedObject: editingID, omittedTableCell: editingTableCellID,
+                                 omitTextOnly: editingOmitsTextOnly, hiddenObjects: hiddenObjects,
+                                 canvas: deck.pageCanvas, imageCache: liveGraphic == nil ? imageCache : nil,
+                                 didDraw: awaitingFirstDraw ? firstCanvasDraw : nil)
                         .accessibilityIdentifier("editor-canvas-" + slide.id.uuidString)
                         .onTapGesture { clearObjectSelection() }
                         .gesture(objectMarqueeGesture(scale: scale))
@@ -1238,7 +1447,8 @@ struct EditorView: View {
                             .allowsHitTesting(false)
                     }
                     if let guide = canvasSnap { canvasGuides(guide, scale: scale) }
-                    if let locatedObject, let located = slide.objects.first(where: { $0.id == locatedObject }),
+                    if let highlightID = highlightedCanvasObjectID,
+                       let located = slide.objects.first(where: { $0.id == highlightID }),
                        !hiddenObjects.contains(located.id) {
                         RoundedRectangle(cornerRadius: 3).strokeBorder(Color.accentColor, style: .init(lineWidth: 3, dash: [6, 3]))
                             .frame(width: located.width * scale, height: located.height * scale)
@@ -1252,7 +1462,8 @@ struct EditorView: View {
                             .position(x: objectMarquee.midX * scale, y: objectMarquee.midY * scale)
                             .allowsHitTesting(false)
                     }
-                    if let selection, editingID == nil, selectedObjects.count < 2, !slide.objects[selection].isLocked, !hiddenObjects.contains(slide.objects[selection].id) {
+                    if let selection, editingID == nil, activeDrag == nil, selectedObjects.count < 2,
+                       !slide.objects[selection].isLocked, !hiddenObjects.contains(slide.objects[selection].id) {
                         let object = slide.objects[selection]
                         if object.movie != nil {
                             MovieSurface(playback: previewPlayback, object: object, scale: scale,
@@ -1271,6 +1482,7 @@ struct EditorView: View {
                         .id(object.id)
                         .zIndex(2)
                     }
+                    miniToolbarOverlay(scale: scale)
                 }
                 .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
                 .clipped()
@@ -1286,11 +1498,45 @@ struct EditorView: View {
         .frame(minWidth: deck.pageCanvas.width * scale + 32, minHeight: deck.pageCanvas.height * scale + 32)
     }
 
+    @ViewBuilder
+    private func miniToolbarOverlay(scale: CGFloat) -> some View {
+        if let editingID,
+           styleBrush == nil,
+           let anchorRect = miniToolbarRect,
+           let fmtObject = formattingObject,
+           activeTextRanges.contains(where: { !$0.isEmpty }),
+           let host = slide.objects.first(where: { $0.id == editingID }) {
+            let cellOrigin: CGPoint = {
+                if host.kind == .table,
+                   let cellID = editingTableCellID,
+                   let rect = host.table?.cellFrame(for: cellID, width: host.width, height: host.height) {
+                    return CGPoint(x: (host.x + Double(rect.minX)) * scale, y: (host.y + Double(rect.minY)) * scale)
+                }
+                return CGPoint(x: host.x * scale, y: host.y * scale)
+            }()
+            let canvasSize = CGSize(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
+            let center = CanvasMiniToolbar.placement(for: anchorRect, objectOrigin: cellOrigin, canvasSize: canvasSize)
+            CanvasMiniToolbar(
+                object: fmtObject,
+                ranges: activeTextRanges,
+                formatCharacters: applyCharacterFormatting,
+                stepSize: stepSelectedFontSize,
+                toggleBullet: { formatSelectedText { $0.toggleList(in: activeTextRanges, numbered: false) } },
+                paintReady: styleBrush != nil,
+                paint: useStyleBrush
+            )
+            .position(center)
+            .zIndex(3)
+        }
+    }
+
     private func clearObjectSelection() {
         focusCanvas()
         objectID = nil
         additionalObjects.removeAll()
         editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
         selectedTextRanges = []
         typingStyleOverride = nil
     }
@@ -1353,25 +1599,70 @@ struct EditorView: View {
             }
     }
 
-    private func moveObjects(dragged id: UUID, by delta: CGSize) {
-        if !selectedObjects.contains(id) {
-            if let group = slide.objects.first(where: { $0.id == id })?.groupID { chooseGroup(group, primary: id) }
-            else { chooseObject(id, extend: false) }
+    private func movingObjects(forDragged id: UUID) -> Set<UUID> {
+        if selectedObjects.contains(id) { return selectedObjects }
+        if let group = slide.objects.first(where: { $0.id == id })?.groupID {
+            return Set(slide.objects.filter { $0.groupID == group && !$0.isLocked }.map(\.id))
         }
-        let selected = selectedObjects
-        let members = slide.objects.filter { selected.contains($0.id) }
+        return [id]
+    }
+
+    private func clampedDragResult(for id: UUID, moving: Set<UUID>, rawDelta: CGSize) -> (snap: CanvasSnap, delta: CGSize)? {
+        let members = slide.objects.filter { moving.contains($0.id) }
         guard let left = members.map(\.x).min(), let right = members.map(\.x).max(),
-              let top = members.map(\.y).min(), let bottom = members.map(\.y).max() else { return }
-        let adjusted = snap(for: id, delta: delta).delta
-        let dx = Double(adjusted.width).clamped((-10_000 - left)...(10_000 - right))
-        let dy = Double(adjusted.height).clamped((-10_000 - top)...(10_000 - bottom))
-        var updated = slide
-        for index in updated.objects.indices where selected.contains(updated.objects[index].id) {
-            updated.objects[index].x += dx
-            updated.objects[index].y += dy
+              let top = members.map(\.y).min(), let bottom = members.map(\.y).max() else { return nil }
+        let snapped = snap(for: id, moving: moving, delta: rawDelta)
+        let dx = Double(snapped.delta.width).clamped((-10_000 - left)...(10_000 - right))
+        let dy = Double(snapped.delta.height).clamped((-10_000 - top)...(10_000 - bottom))
+        return (snapped, CGSize(width: dx, height: dy))
+    }
+
+    private func previewObjectDrag(id: UUID, rawDelta: CGSize) {
+        let moving = movingObjects(forDragged: id)
+        guard let clamped = clampedDragResult(for: id, moving: moving, rawDelta: rawDelta) else { return }
+        if previewPlayback.id != nil && moving.contains(previewPlayback.id!) {
+            previewPlayback.stop()
         }
-        document.deck.slides[index] = updated
-        canvasSnap = nil
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            canvasSnap = (snapEnabled && !NSEvent.modifierFlags.contains(.option)) ? clamped.snap : nil
+            activeDrag = ActiveObjectDrag(primaryID: id, movingIDs: moving, delta: clamped.delta)
+        }
+    }
+
+    private func cancelObjectDrag(id: UUID) {
+        guard activeDrag?.primaryID == id else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            activeDrag = nil
+            canvasSnap = nil
+        }
+    }
+
+    private func moveObjects(dragged id: UUID, by delta: CGSize) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            activeDrag = nil
+            canvasSnap = nil
+            if !selectedObjects.contains(id) {
+                if let group = slide.objects.first(where: { $0.id == id })?.groupID { chooseGroup(group, primary: id) }
+                else { chooseObject(id, extend: false) }
+            }
+            let selected = selectedObjects
+            guard let clamped = clampedDragResult(for: id, moving: selected, rawDelta: delta) else { return }
+            let dx = Double(clamped.delta.width)
+            let dy = Double(clamped.delta.height)
+            guard abs(dx) > 0.0001 || abs(dy) > 0.0001 else { return }
+            var updated = slide
+            for idx in updated.objects.indices where selected.contains(updated.objects[idx].id) {
+                updated.objects[idx].x += dx
+                updated.objects[idx].y += dy
+            }
+            document.deck.slides[index] = updated
+        }
     }
 
     private func alignObjects(horizontal: Bool) {
@@ -1407,65 +1698,179 @@ struct EditorView: View {
         document.deck.slides[index] = updated
     }
 
+    private func inlineEditorView(
+        hostObject: SlideObject,
+        renderObject: SlideObject,
+        editorFrame: CGRect,
+        cellID: String?,
+        scale: CGFloat
+    ) -> some View {
+        let editorWidth = editorFrame.width * scale
+        let editorHeight = editorFrame.height * scale
+        let editorIdentity = cellID.map { "\(hostObject.id.uuidString)-\($0)" } ?? hostObject.id.uuidString
+        return CanvasTextEditor(
+            object: renderObject,
+            scale: scale,
+            selectAll: selectNewText,
+            initialClick: initialEditPoint,
+            placeCaretAtEnd: placeCaretAtEnd,
+            initialSelection: initialEditSelection,
+            requestedCaret: requestedCaretOffset,
+            requestedSelection: requestedEditSelection,
+            typingStyle: typingStyleOverride,
+            edit: { value, caret in
+                handleCanvasTextEdit(hostObject.id, cellID: cellID, value: value, caret: caret)
+            },
+            select: { ranges in
+                guard editingID == hostObject.id, editingTableCellID == cellID else { return }
+                if selectedTextRanges != ranges {
+                    session.breakTypingCoalescing()
+                    typingStyleOverride = nil
+                    selectedTextRanges = ranges
+                }
+            },
+            smartCommand: { command in
+                handleCanvasSmartCommand(hostObject.id, cellID: cellID, command: command)
+            },
+            selectionMouseUp: {
+                guard editingID == hostObject.id, editingTableCellID == cellID, styleBrush != nil else { return }
+                let nonEmpty = selectedTextRanges.filter { !$0.isEmpty && $0.upperBound <= renderObject.text.utf16.count }
+                if !nonEmpty.isEmpty {
+                    applyStyleBrush(toEntireObject: false, keepLocked: styleBrushLocked)
+                }
+            },
+            selectionAnchorChanged: { rect in
+                guard editingID == hostObject.id, editingTableCellID == cellID else { return }
+                miniToolbarRect = rect
+            },
+            tableTabNavigation: cellID.map { currentCell in
+                { forward in switchTableCell(hostObject.id, from: currentCell, forward: forward) }
+            },
+            copyRichFragment: { range in
+                let current = formattingObject ?? renderObject
+                let fragment = current.extractRichFragment(in: range)
+                return try? JSONEncoder().encode(fragment)
+            },
+            pasteRichFragment: { data, range in
+                pasteRichTextFragment(data, into: hostObject.id, cellID: cellID, replacing: range)
+            },
+            finish: {
+                if editingID == hostObject.id && editingTableCellID == cellID {
+                    editingID = nil
+                    editingTableCellID = nil
+                    miniToolbarRect = nil
+                }
+            },
+            cancel: {
+                styleBrush = nil
+                styleBrushLocked = false
+                editingID = nil
+                editingTableCellID = nil
+                miniToolbarRect = nil
+                selectedTextRanges = []
+                typingStyleOverride = nil
+            }
+        )
+        .id(editorIdentity)
+        .frame(width: editorWidth, height: editorHeight)
+        .overlay(alignment: .topTrailing) {
+            if hostObject.kind == .text { overflowIndicator(hostObject) }
+        }
+        .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false))
+        .position(x: editorFrame.minX * scale + editorWidth / 2, y: editorFrame.minY * scale + editorHeight / 2)
+        .zIndex(1.2)
+    }
+
     @ViewBuilder
     private func objectOverlay(_ object: SlideObject, scale: CGFloat) -> some View {
         let width = CGFloat(object.width) * scale
         let height = CGFloat(object.height) * scale
         if editingID == object.id {
-            CanvasTextEditor(object: object, scale: scale, selectAll: selectNewText,
-                             initialClick: initialEditPoint, placeCaretAtEnd: placeCaretAtEnd,
-                             requestedCaret: requestedCaretOffset, typingStyle: typingStyleOverride,
-                             edit: { value, caret in
-                                 handleCanvasTextEdit(object.id, value: value, caret: caret)
-                             },
-                             select: { ranges in
-                                 guard editingID == object.id else { return }
-                                 if selectedTextRanges != ranges {
-                                     typingStyleOverride = nil
-                                     selectedTextRanges = ranges
-                                 }
-                             },
-                             smartCommand: { command in
-                                 handleCanvasSmartCommand(object.id, command: command)
-                             },
-                             selectionMouseUp: {
-                                 guard editingID == object.id, styleBrush != nil else { return }
-                                 let nonEmpty = selectedTextRanges.filter { !$0.isEmpty && $0.upperBound <= object.text.utf16.count }
-                                 if !nonEmpty.isEmpty {
-                                     applyStyleBrush(toEntireObject: false, keepLocked: styleBrushLocked)
-                                 }
-                             },
-                             finish: {
-                                 if editingID == object.id {
-                                     editingID = nil
-                                 }
-                             },
-                             cancel: {
-                                 styleBrush = nil
-                                 styleBrushLocked = false
-                                 editingID = nil
-                                 selectedTextRanges = []
-                                 typingStyleOverride = nil
-                             })
-                .id(object.id)
-                .frame(width: width, height: height)
-                .overlay(alignment: .topTrailing) { overflowIndicator(object) }
-                .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false))
-                .position(x: object.x * scale + width / 2, y: object.y * scale + height / 2)
-                .zIndex(1)
+            if object.kind == .table,
+               let table = object.table,
+               let cellID = editingTableCellID,
+               let cell = table.cells.first(where: { $0.id == cellID }),
+               let cellRect = table.cellFrame(for: cellID, width: object.width, height: object.height) {
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .overlay(Rectangle().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1.5).allowsHitTesting(false))
+                    .onTapGesture(count: 1, coordinateSpace: .local) { point in
+                        let localSlide = CGPoint(x: point.x / scale, y: point.y / scale)
+                        if let tapped = table.cellAt(point: localSlide, width: object.width, height: object.height),
+                           let tappedRect = table.cellFrame(for: tapped.id, width: object.width, height: object.height) {
+                            let relativeClick = CGPoint(x: point.x - tappedRect.minX * scale, y: point.y - tappedRect.minY * scale)
+                            beginTableCellEditing(object.id, cellID: tapped.id, selectAll: false, clickPoint: relativeClick)
+                        }
+                    }
+                    .frame(width: width, height: height)
+                    .position(x: object.x * scale + width / 2, y: object.y * scale + height / 2)
+                    .zIndex(1)
+                let cellRenderObject: SlideObject = {
+                    var item = cell.textObject
+                    item.id = object.id
+                    return item
+                }()
+                inlineEditorView(
+                    hostObject: object,
+                    renderObject: cellRenderObject,
+                    editorFrame: cellRect.offsetBy(dx: object.x, dy: object.y),
+                    cellID: cellID,
+                    scale: scale
+                )
+            } else if object.kind == .rectangle {
+                inlineEditorView(
+                    hostObject: object,
+                    renderObject: object.asTextRenderObject,
+                    editorFrame: object.frame,
+                    cellID: nil,
+                    scale: scale
+                )
+            } else {
+                inlineEditorView(
+                    hostObject: object,
+                    renderObject: object,
+                    editorFrame: object.frame,
+                    cellID: nil,
+                    scale: scale
+                )
+            }
         } else {
-            ObjectHitArea(object: object, selected: objectID == object.id || selectedObjects.contains(object.id), scale: scale,
-                          slideBackground: slide.background, images: deck.images, canvas: deck.pageCanvas,
+            let isMoving = activeDrag?.movingIDs.contains(object.id) == true
+            let dragOffset: CGSize = isMoving
+                ? CGSize(width: (activeDrag?.delta.width ?? 0) * scale, height: (activeDrag?.delta.height ?? 0) * scale)
+                : .zero
+            ObjectHitArea(object: object,
+                          selected: objectID == object.id || selectedObjects.contains(object.id),
+                          isMoving: isMoving,
+                          dragOffset: dragOffset,
                           select: { point in
                               let shift = NSEvent.modifierFlags.contains(.shift)
-                              if styleBrush != nil && !shift && object.kind == .text && !object.isLocked {
-                                  chooseObject(object.id, extend: false)
-                                  applyStyleBrush(toEntireObject: true, keepLocked: styleBrushLocked)
-                                  return
+                              if styleBrush != nil && !shift && !object.isLocked {
+                                  if object.kind == .text || (object.kind == .rectangle && object.hasShapeText == true) {
+                                      chooseObject(object.id, extend: false)
+                                      applyStyleBrush(toEntireObject: true, keepLocked: styleBrushLocked)
+                                      return
+                                  }
                               }
-                              if !shift && selectedObjects == [object.id] && object.kind == .text && !object.isLocked {
-                                  beginTextEditing(object.id, selectAll: false, clickPoint: point, caretAtEnd: false)
-                                  return
+                              if !shift && selectedObjects == [object.id] && !object.isLocked {
+                                  if object.kind == .text {
+                                      beginTextEditing(object.id, selectAll: false, clickPoint: point, caretAtEnd: false)
+                                      return
+                                  }
+                                  if object.kind == .rectangle && object.hasShapeText == true && !object.canEditGraphic {
+                                      beginShapeTextEditing(object.id, clickPoint: point)
+                                      return
+                                  }
+                                  if object.kind == .table, let table = object.table {
+                                      let localSlide = CGPoint(x: point.x / scale, y: point.y / scale)
+                                      if let tapped = table.cellAt(point: localSlide, width: object.width, height: object.height),
+                                         let tappedRect = table.cellFrame(for: tapped.id, width: object.width, height: object.height) {
+                                          let rel = CGPoint(x: point.x - tappedRect.minX * scale, y: point.y - tappedRect.minY * scale)
+                                          beginTableCellEditing(object.id, cellID: tapped.id, selectAll: false, clickPoint: rel)
+                                          return
+                                      }
+                                  }
                               }
                               if let group = object.groupID, !shift {
                                   chooseGroup(group, primary: object.id)
@@ -1477,8 +1882,18 @@ struct EditorView: View {
                               chooseObject(object.id, extend: false)
                               if object.kind == .text {
                                   beginTextEditing(object.id, selectAll: false, clickPoint: point, caretAtEnd: false)
+                              } else if object.kind == .rectangle && !object.canEditGraphic {
+                                  beginShapeTextEditing(object.id, clickPoint: point)
+                              } else if object.kind == .table, let table = object.table {
+                                  let localSlide = CGPoint(x: point.x / scale, y: point.y / scale)
+                                  if let tapped = table.cellAt(point: localSlide, width: object.width, height: object.height),
+                                     let tappedRect = table.cellFrame(for: tapped.id, width: object.width, height: object.height) {
+                                      let rel = CGPoint(x: point.x - tappedRect.minX * scale, y: point.y - tappedRect.minY * scale)
+                                      beginTableCellEditing(object.id, cellID: tapped.id, selectAll: false, clickPoint: rel)
+                                  } else {
+                                      editTable = object
+                                  }
                               }
-                              if object.kind == .table { editTable = object }
                               if object.canDragCrop && !object.canEditGraphic { startCrop(object) }
                               if object.canEditGraphic {
                                   previewPlayback.stop()
@@ -1488,10 +1903,13 @@ struct EditorView: View {
                               }
                           },
                           guide: { offset in
-                              canvasSnap = snap(for: object.id, delta: CGSize(width: offset.width / scale, height: offset.height / scale))
+                              previewObjectDrag(id: object.id, rawDelta: CGSize(width: offset.width / scale, height: offset.height / scale))
                           },
                           move: { offset in
                               moveObjects(dragged: object.id, by: CGSize(width: offset.width / scale, height: offset.height / scale))
+                          },
+                          cancelDrag: {
+                              cancelObjectDrag(id: object.id)
                           })
                 .frame(width: width, height: height)
                 .contextMenu {
@@ -1501,6 +1919,17 @@ struct EditorView: View {
                             beginTextEditing(object.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
                         }
                         Button("自适应文字高度") { autoFitTextHeight(object.id) }
+                    }
+                    if object.kind == .rectangle && !object.isLocked && !object.canEditGraphic {
+                        Button(object.hasShapeText == true ? "编辑形状文字" : "添加形状文字") {
+                            chooseObject(object.id, extend: false)
+                            beginShapeTextEditing(object.id, clickPoint: nil)
+                        }
+                    }
+                    if object.kind == .table && !object.isLocked {
+                        Button("在末尾添加行") { appendTableRow(object.id) }
+                        Button("在末尾添加列") { appendTableColumn(object.id) }
+                        Button("编辑表格结构…") { editTable = object }
                     }
                     if object.canDragCrop { Button("裁剪图片…") { startCrop(object) } }
                     pictureSaveOptions(object)
@@ -1651,11 +2080,21 @@ struct EditorView: View {
                             }
                             number("字号", object: object, key: \.fontSize, range: 8...200)
                             Toggle("粗体", isOn: objectBinding(object.id, \.bold, fallback: false))
-                            Menu("文字对齐") {
+                            Menu("水平对齐") {
                                 Button("左对齐") { setAlignment(.left, for: object.id) }
                                 Button("居中") { setAlignment(.center, for: object.id) }
                                 Button("右对齐") { setAlignment(.right, for: object.id) }
                                 Button("两端对齐") { setAlignment(.justified, for: object.id) }
+                            }
+                            Menu("垂直对齐") {
+                                Button("顶端对齐") { setVerticalAnchor("t", for: object.id) }
+                                Button("垂直居中") { setVerticalAnchor("ctr", for: object.id) }
+                                Button("底端对齐") { setVerticalAnchor("b", for: object.id) }
+                            }
+                            Menu("自动调整") {
+                                Button("框高随文字自动撑开") { setAutoFit(.grow, for: object.id) }
+                                Button("溢出时自动缩小字号") { setAutoFit(.shrink, for: object.id) }
+                                Button("固定文本框尺寸") { setAutoFit(.fixed, for: object.id) }
                             }
                         }
                         if object.kind == .image {
@@ -1672,7 +2111,11 @@ struct EditorView: View {
                             }
                         } else if let table = object.table {
                             Text("\(table.rows.count) 行 × \(table.columns.count) 列").font(.caption)
-                            Button("编辑单元格…") { editTable = object }
+                            HStack {
+                                Button("加一行") { appendTableRow(object.id) }
+                                Button("加一列") { appendTableColumn(object.id) }
+                            }
+                            Button("编辑表格结构…") { editTable = object }
                         } else {
                             if object.kind == .connector { connectorControls(object) }
                             let colorTitle = object.kind == .text ? "文字颜色" : object.kind == .connector ? "线条颜色" : "填充颜色"
@@ -1680,6 +2123,27 @@ struct EditorView: View {
                                       selection: objectBinding(object.id, \.color, fallback: Palette.ink),
                                       colors: [("墨黑", Palette.ink), ("靛蓝", Palette.indigo), ("砖红", "A34E42"),
                                                ("墨绿", "286B61"), ("纯白", "FFFFFF")])
+                            if object.kind == .rectangle && !object.canEditGraphic {
+                                Button(object.hasShapeText == true ? "编辑形状文字" : "添加形状文字") {
+                                    beginShapeTextEditing(object.id, clickPoint: nil)
+                                }
+                                if object.hasShapeText == true {
+                                    colorMenu("形状文字颜色",
+                                              selection: Binding(
+                                                  get: { object.resolvedTextColor },
+                                                  set: { hex in
+                                                      objectBinding(object.id, \.shapeTextColor, fallback: nil).wrappedValue = hex
+                                                  }
+                                              ),
+                                              colors: [("纯白", "FFFFFF"), ("墨黑", Palette.ink), ("靛蓝", Palette.indigo),
+                                                       ("砖红", "A34E42"), ("墨绿", "286B61")])
+                                    Menu("垂直对齐") {
+                                        Button("顶端对齐") { setVerticalAnchor("t", for: object.id) }
+                                        Button("垂直居中") { setVerticalAnchor("ctr", for: object.id) }
+                                        Button("底端对齐") { setVerticalAnchor("b", for: object.id) }
+                                    }
+                                }
+                            }
                         }
                         DisclosureGroup("位置、尺寸与层次") {
                             VStack(alignment: .leading, spacing: 8) {
@@ -1976,6 +2440,33 @@ struct EditorView: View {
         document.deck.slides[index].objects[position] = object
     }
 
+    private func setVerticalAnchor(_ anchor: String, for id: UUID) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var object = slide.objects[position]
+        var layout = object.textLayout ?? .init()
+        layout.anchor = anchor == "t" ? nil : anchor
+        object.textLayout = layout == .init() ? nil : layout
+        document.deck.slides[index].objects[position] = object
+    }
+
+    private func setAutoFit(_ mode: SlideTextLayout.AutoFit, for id: UUID) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var object = slide.objects[position]
+        var layout = object.textLayout ?? .init()
+        layout.autoFit = mode == .grow ? nil : mode
+        object.textLayout = layout == .init() ? nil : layout
+        if mode == .grow {
+            let fitted = SlideText.fittedHeight(for: object)
+            if fitted > object.height {
+                let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
+                object.height = min(maxAllowed, fitted)
+            }
+        } else if mode == .shrink, SlideText.isClipped(object) {
+            object = SlideText.fitImported(object)
+        }
+        document.deck.slides[index].objects[position] = object
+    }
+
     private func textBinding(_ id: UUID) -> Binding<String> {
         Binding(
             get: { slide.objects.first { $0.id == id }?.text ?? "" },
@@ -2052,6 +2543,8 @@ struct EditorView: View {
             if editingID != nil {
                 focusCanvas()
                 editingID = nil
+                editingTableCellID = nil
+                miniToolbarRect = nil
                 selectedTextRanges = []
                 typingStyleOverride = nil
                 return true
@@ -2062,9 +2555,25 @@ struct EditorView: View {
             }
         }
         if modifiers.isEmpty, (event.keyCode == 36 || event.keyCode == 76), !pageCommands,
-           editingID == nil, let object = formattingObject {
-            beginTextEditing(object.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
-            return true
+           editingID == nil, selectedObjects.count == 1, let selection {
+            let selectedObj = slide.objects[selection]
+            if !selectedObj.isLocked {
+                switch selectedObj.kind {
+                case .text:
+                    beginTextEditing(selectedObj.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
+                    return true
+                case .rectangle where !selectedObj.canEditGraphic:
+                    beginShapeTextEditing(selectedObj.id, clickPoint: nil)
+                    return true
+                case .table:
+                    if let firstCell = selectedObj.table?.cells.first {
+                        beginTableCellEditing(selectedObj.id, cellID: firstCell.id, selectAll: true, clickPoint: nil)
+                        return true
+                    }
+                default:
+                    break
+                }
+            }
         }
         if (modifiers.isEmpty || modifiers == .shift), !pageCommands, editingID == nil,
            let primary = objectID, selectedObjects.contains(primary) {
@@ -2328,59 +2837,250 @@ struct EditorView: View {
         pageCommands = false
     }
 
-    private func beginTextEditing(_ id: UUID, selectAll: Bool, clickPoint: CGPoint?, caretAtEnd: Bool) {
+    private func beginTextEditing(_ id: UUID, selectAll: Bool, clickPoint: CGPoint?, caretAtEnd: Bool, selection: Range<Int>? = nil) {
+        session.breakTypingCoalescing()
+        editingTableCellID = nil
+        miniToolbarRect = nil
         initialEditPoint = clickPoint
+        initialEditSelection = selection
         placeCaretAtEnd = caretAtEnd
         requestedCaretOffset = nil
+        requestedEditSelection = editingID == id ? selection : nil
         typingStyleOverride = nil
         selectNewText = selectAll
         editingID = id
     }
 
-    private func handleCanvasTextEdit(_ id: UUID, value: String, caret: Int) {
+    private func beginShapeTextEditing(_ id: UUID, clickPoint: CGPoint?, selection: Range<Int>? = nil) {
         guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
-        var object = slide.objects[position]
-        let oldText = object.text
-        let pendingStyle = typingStyleOverride
-        typingStyleOverride = nil
-        object.replaceText(with: value, typingStyle: pendingStyle)
-        if value.utf16.count == oldText.utf16.count + 1,
-           caret > 0, caret <= value.utf16.count,
-           (value as NSString).character(at: caret - 1) == 32,
-           let adjusted = object.applyAutoListPrefix(at: caret) {
-            requestedCaretOffset = adjusted
+        if slide.objects[position].hasShapeText != true {
+            session.breakTypingCoalescing()
+            var updated = slide.objects[position]
+            updated.prepareShapeForTextEditing()
+            document.deck.slides[index].objects[position] = updated
+            beginTextEditing(id, selectAll: selection == nil, clickPoint: nil, caretAtEnd: false, selection: selection)
         } else {
-            requestedCaretOffset = nil
+            beginTextEditing(id, selectAll: false, clickPoint: clickPoint, caretAtEnd: clickPoint == nil && selection == nil, selection: selection)
         }
-        let fitted = SlideText.fittedHeight(for: object)
-        if fitted > object.height {
-            let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
-            object.height = min(maxAllowed, fitted)
-        }
-        document.deck.slides[index].objects[position] = object
     }
 
-    private func handleCanvasSmartCommand(_ id: UUID, command: CanvasTextSmartCommand) -> Bool {
-        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return false }
-        var object = slide.objects[position]
-        let handled: Bool
-        switch command {
-        case .emptyListReturn(let caret):
-            handled = object.handleEmptyListReturn(at: caret)
-        case .listBackspace(let caret):
-            handled = object.handleListBackspaceAtLineStart(at: caret)
-        case .indent(let ranges, let increase):
-            object.indentParagraphs(in: ranges, increase: increase)
-            handled = true
+    private func beginTableCellEditing(_ id: UUID, cellID: String, selectAll: Bool, clickPoint: CGPoint?, selection: Range<Int>? = nil) {
+        session.breakTypingCoalescing()
+        miniToolbarRect = nil
+        initialEditPoint = clickPoint
+        initialEditSelection = selection
+        placeCaretAtEnd = clickPoint == nil && !selectAll && selection == nil
+        requestedCaretOffset = nil
+        requestedEditSelection = (editingID == id && editingTableCellID == cellID) ? selection : nil
+        typingStyleOverride = nil
+        selectedTextRanges = []
+        selectNewText = selectAll
+        editingTableCellID = cellID
+        editingID = id
+    }
+
+    private func switchTableCell(_ id: UUID, from cellID: String, forward: Bool) -> Bool {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }),
+              let table = slide.objects[position].table else { return false }
+        if let nextCellID = table.adjacentCellID(from: cellID, forward: forward) {
+            beginTableCellEditing(id, cellID: nextCellID, selectAll: true, clickPoint: nil)
+            return true
         }
-        if handled {
-            typingStyleOverride = nil
+        if forward {
+            let previousRows = table.rows.count
+            appendTableRow(id)
+            if let updatedTable = document.deck.slides[index].objects[position].table,
+               updatedTable.rows.count > previousRows,
+               let newFirst = updatedTable.cells.first(where: { $0.row == previousRows && $0.column == 0 }) {
+                beginTableCellEditing(id, cellID: newFirst.id, selectAll: true, clickPoint: nil)
+            }
+            return true
+        }
+        return true
+    }
+
+    private func appendTableRow(_ id: UUID) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }),
+              var table = slide.objects[position].table else { return }
+        session.breakTypingCoalescing()
+        let oldRows = max(1, table.rows.count)
+        table.appendTrack(.row)
+        guard table.rows.count > oldRows else { return }
+        var updated = slide.objects[position]
+        let rowHeight = updated.height / Double(oldRows)
+        updated.height = min(1080, updated.height + rowHeight)
+        updated.table = table
+        document.deck.slides[index].objects[position] = updated
+    }
+
+    private func appendTableColumn(_ id: UUID) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }),
+              var table = slide.objects[position].table else { return }
+        session.breakTypingCoalescing()
+        table.appendTrack(.column)
+        document.deck.slides[index].objects[position].table = table
+    }
+
+    private func applyBoxAutoFit(_ object: inout SlideObject, defaultMode: SlideTextLayout.AutoFit) {
+        let mode = object.textLayout?.autoFit ?? defaultMode
+        switch mode {
+        case .grow:
             let fitted = SlideText.fittedHeight(for: object)
             if fitted > object.height {
                 let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
                 object.height = min(maxAllowed, fitted)
             }
-            document.deck.slides[index].objects[position] = object
+        case .shrink:
+            if SlideText.isClipped(object) {
+                object = SlideText.fitImported(object)
+            }
+        case .fixed:
+            break
+        }
+    }
+
+    private func pasteRichTextFragment(_ data: Data, into id: UUID, cellID: String?, replacing range: Range<Int>) -> Bool {
+        guard let fragment = try? JSONDecoder().decode(RichTextClipboardFragment.self, from: data),
+              let position = slide.objects.firstIndex(where: { $0.id == id }) else { return false }
+        session.breakTypingCoalescing()
+        typingStyleOverride = nil
+        var host = slide.objects[position]
+        switch host.kind {
+        case .text:
+            let caret = host.insertingRichFragment(fragment, replacing: range)
+            applyBoxAutoFit(&host, defaultMode: .grow)
+            requestedCaretOffset = caret
+            document.deck.slides[index].objects[position] = host
+            return true
+        case .rectangle:
+            if host.hasShapeText != true { host.prepareShapeForTextEditing() }
+            var renderObj = host.asTextRenderObject
+            let caret = renderObj.insertingRichFragment(fragment, replacing: range)
+            applyBoxAutoFit(&renderObj, defaultMode: .shrink)
+            host.syncFromTextRenderObject(renderObj)
+            requestedCaretOffset = caret
+            document.deck.slides[index].objects[position] = host
+            return true
+        case .table:
+            guard let cellID,
+                  var table = host.table,
+                  let cIdx = table.cells.firstIndex(where: { $0.id == cellID }) else { return false }
+            var cellObj = table.cells[cIdx].textObject
+            let caret = cellObj.insertingRichFragment(fragment, replacing: range)
+            table.cells[cIdx].applyTextObject(cellObj)
+            host.table = table
+            requestedCaretOffset = caret
+            document.deck.slides[index].objects[position] = host
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleCanvasTextEdit(_ id: UUID, cellID: String? = nil, value: String, caret: Int) {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var host = slide.objects[position]
+        var target: SlideObject
+        switch host.kind {
+        case .table:
+            guard let cellID,
+                  let table = host.table,
+                  let cell = table.cells.first(where: { $0.id == cellID }) else { return }
+            target = cell.textObject
+        case .rectangle:
+            if host.hasShapeText != true { host.prepareShapeForTextEditing() }
+            target = host.asTextRenderObject
+        default:
+            target = host
+        }
+
+        let oldText = target.text
+        let pendingStyle = typingStyleOverride
+        typingStyleOverride = nil
+        target.replaceText(with: value, typingStyle: pendingStyle)
+        if value.utf16.count == oldText.utf16.count + 1,
+           caret > 0, caret <= value.utf16.count,
+           (value as NSString).character(at: caret - 1) == 32,
+           let adjusted = target.applyAutoListPrefix(at: caret) {
+            session.breakTypingCoalescing()
+            requestedCaretOffset = adjusted
+        } else {
+            requestedCaretOffset = nil
+            let deltaCount = value.utf16.count - oldText.utf16.count
+            if abs(deltaCount) >= 1 && abs(deltaCount) <= 2 {
+                let typedUnit: UInt16? = (deltaCount > 0 && caret > 0 && caret <= value.utf16.count)
+                    ? (value as NSString).character(at: caret - 1)
+                    : nil
+                session.armTypingCoalescing(
+                    key: .typing(objectID: id, cellID: cellID),
+                    typedUnit: typedUnit,
+                    currentLength: value.utf16.count
+                )
+            } else {
+                session.breakTypingCoalescing()
+            }
+        }
+
+        switch host.kind {
+        case .table:
+            guard let cellID,
+                  var table = host.table,
+                  let cIdx = table.cells.firstIndex(where: { $0.id == cellID }) else { return }
+            table.cells[cIdx].applyTextObject(target)
+            host.table = table
+        case .rectangle:
+            applyBoxAutoFit(&target, defaultMode: .shrink)
+            host.syncFromTextRenderObject(target)
+        default:
+            applyBoxAutoFit(&target, defaultMode: .grow)
+            host = target
+        }
+        document.deck.slides[index].objects[position] = host
+    }
+
+    private func handleCanvasSmartCommand(_ id: UUID, cellID: String? = nil, command: CanvasTextSmartCommand) -> Bool {
+        guard let position = slide.objects.firstIndex(where: { $0.id == id }) else { return false }
+        var host = slide.objects[position]
+        var target: SlideObject
+        switch host.kind {
+        case .table:
+            guard let cellID,
+                  let table = host.table,
+                  let cell = table.cells.first(where: { $0.id == cellID }) else { return false }
+            target = cell.textObject
+        case .rectangle:
+            guard host.hasShapeText == true else { return false }
+            target = host.asTextRenderObject
+        default:
+            target = host
+        }
+        let handled: Bool
+        switch command {
+        case .emptyListReturn(let caret):
+            handled = target.handleEmptyListReturn(at: caret)
+        case .listBackspace(let caret):
+            handled = target.handleListBackspaceAtLineStart(at: caret)
+        case .indent(let ranges, let increase):
+            target.indentParagraphs(in: ranges, increase: increase)
+            handled = true
+        }
+        if handled {
+            session.breakTypingCoalescing()
+            typingStyleOverride = nil
+            switch host.kind {
+            case .table:
+                if let cellID, var table = host.table, let cIdx = table.cells.firstIndex(where: { $0.id == cellID }) {
+                    table.cells[cIdx].applyTextObject(target)
+                    host.table = table
+                }
+            case .rectangle:
+                applyBoxAutoFit(&target, defaultMode: .shrink)
+                host.syncFromTextRenderObject(target)
+            default:
+                applyBoxAutoFit(&target, defaultMode: .grow)
+                host = target
+            }
+            document.deck.slides[index].objects[position] = host
         }
         return handled
     }
@@ -2388,6 +3088,8 @@ struct EditorView: View {
     private func insertTextBox() {
         let object = SlideCanvas.widescreen.fitting(SlideObject(), into: deck.pageCanvas)
         editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
         additionalObjects.removeAll()
         selectedTextRanges = []
         addObject(object)
@@ -2396,16 +3098,36 @@ struct EditorView: View {
 
     private func formatSelectedText(_ transform: (inout SlideObject) -> Void) {
         guard var object = formattingObject, let selection else { return }
+        session.breakTypingCoalescing()
+        let host = slide.objects[selection]
         let oldText = object.text
-        let wasClipped = object.kind == .text && SlideText.isClipped(object)
+        let wasClipped = host.kind == .text && SlideText.isClipped(object)
         transform(&object)
         if oldText != object.text { selectedTextRanges = [] }
-        if object.kind == .text && !wasClipped && SlideText.isClipped(object) {
-            let fitted = SlideText.fittedHeight(for: object)
-            let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
-            object.height = min(maxAllowed, fitted)
+        switch host.kind {
+        case .table:
+            guard let cellID = editingTableCellID,
+                  var table = host.table,
+                  let cIdx = table.cells.firstIndex(where: { $0.id == cellID }) else { return }
+            table.cells[cIdx].applyTextObject(object)
+            document.deck.slides[index].objects[selection].table = table
+        case .rectangle:
+            var updated = host
+            if updated.hasShapeText != true { updated.prepareShapeForTextEditing() }
+            applyBoxAutoFit(&object, defaultMode: .shrink)
+            updated.syncFromTextRenderObject(object)
+            document.deck.slides[index].objects[selection] = updated
+        default:
+            let fitMode = object.textLayout?.autoFit ?? .grow
+            if fitMode == .grow && !wasClipped && SlideText.isClipped(object) {
+                let fitted = SlideText.fittedHeight(for: object)
+                let maxAllowed = max(object.height, min(1080, deck.pageCanvas.height - max(0, object.y) - 8))
+                object.height = min(maxAllowed, fitted)
+            } else if fitMode == .shrink && SlideText.isClipped(object) {
+                object = SlideText.fitImported(object)
+            }
+            document.deck.slides[index].objects[selection] = object
         }
-        document.deck.slides[index].objects[selection] = object
     }
 
     private func changeLayer(_ id: UUID, front: Bool) {
@@ -3103,26 +3825,62 @@ struct EditorView: View {
             formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .right } }
         case .alignJustified:
             formatSelectedText { $0.formatParagraphs(in: activeTextRanges) { _, p in p.alignment = .justified } }
+        case .alignTop:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.anchor = nil
+                $0.textLayout = layout == .init() ? nil : layout
+            }
+        case .alignMiddle:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.anchor = "ctr"
+                $0.textLayout = layout
+            }
+        case .alignBottom:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.anchor = "b"
+                $0.textLayout = layout
+            }
         case .copyFormat:
             copyStyleBrush(lock: false)
         case .pasteFormat:
             if styleBrush != nil {
                 applyStyleBrush(toEntireObject: nonEmpty.isEmpty, keepLocked: true)
             }
+        case .autoFitGrow:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.autoFit = nil
+                $0.textLayout = layout == .init() ? nil : layout
+            }
+        case .autoFitShrink:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.autoFit = .shrink
+                $0.textLayout = layout
+            }
+        case .autoFitNone:
+            formatSelectedText {
+                var layout = $0.textLayout ?? .init()
+                layout.autoFit = .fixed
+                $0.textLayout = layout
+            }
         case .autoFitHeight:
             autoFitTextHeight(object.id)
         }
     }
 
-    private func snap(for id: UUID, delta: CGSize) -> CanvasSnap {
+    private func snap(for id: UUID, moving: Set<UUID>? = nil, delta: CGSize) -> CanvasSnap {
         guard snapEnabled, !NSEvent.modifierFlags.contains(.option),
               let object = slide.objects.first(where: { $0.id == id }) else { return .init(delta: delta) }
-        let moving = selectedObjects.contains(id) ? selectedObjects : [id]
-        let frame = slide.objects.filter { moving.contains($0.id) }.reduce(CGRect.null) { $0.union($1.frame) }
-        let anchors = slide.objects.filter { !moving.contains($0.id) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true }.map(\.frame)
+        let movingSet = moving ?? movingObjects(forDragged: id)
+        let frame = slide.objects.filter { movingSet.contains($0.id) }.reduce(CGRect.null) { $0.union($1.frame) }
+        let anchors = slide.objects.filter { !movingSet.contains($0.id) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true }.map(\.frame)
         var snap = CanvasSnap.move(frame.isNull ? object.frame : frame, by: delta,
                                anchors: anchors + [CGRect(origin: .zero, size: deck.pageCanvas.size)], tolerance: 6)
-        if academicGrid { snap.applyGrid(frame, step: academicStep) }
+        if academicGrid { snap.applyGrid(frame.isNull ? object.frame : frame, step: academicStep) }
         return snap
     }
 
@@ -3417,8 +4175,14 @@ struct EditorView: View {
 
     private var sidebarContext: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !finding, let chapter = sidebarVisibleChapter.flatMap({ id in deck.slides.first { $0.id == id } }) ?? (slide.section.isEmpty ? nil : slide),
-               !chapter.section.isEmpty {
+            let activeChapter: Slide? = {
+                guard !finding else { return nil }
+                if let id = sidebarVisibleChapter, let pos = directory.position(id, in: deck.slides) {
+                    return deck.slides[pos]
+                }
+                return slide.section.isEmpty ? nil : slide
+            }()
+            if let chapter = activeChapter, !chapter.section.isEmpty {
                 Label(chapter.section, systemImage: "rectangle.split.3x1").lineLimit(1)
             }
             if !finding && slideFilter != .all {
@@ -3442,6 +4206,21 @@ struct EditorView: View {
         }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
     }
 
+    private func updateSidebarVisibleChapter() {
+        guard !finding, !chapterStarts.isEmpty else {
+            if sidebarVisibleChapter != nil { sidebarVisibleChapter = nil }
+            return
+        }
+        let topSlideID = sidebarCards.topVisibleCardID() ?? slide.id
+        let headerID: UUID? = sectionRange(topSlideID).flatMap { range in
+            let header = deck.slides[range.lowerBound]
+            return header.section.isEmpty ? nil : header.id
+        }
+        if sidebarVisibleChapter != headerID {
+            sidebarVisibleChapter = headerID
+        }
+    }
+
     private var sidebarList: some View {
         ScrollViewReader { scroll in
             // Variable-height search snippets must not invalidate an AppKit outline
@@ -3450,14 +4229,7 @@ struct EditorView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(visibleSlides) { row in
                         DeferredSidebarRow {
-                            slideRow(row).background {
-                                if !finding && !chapterStarts.isEmpty {
-                                    GeometryReader { geometry in
-                                        Color.clear.preference(key: SidebarRowPositions.self,
-                                            value: [row.id: geometry.frame(in: .named("sidebar-viewport")).minY])
-                                    }.allowsHitTesting(false)
-                                }
-                            }
+                            slideRow(row)
                         }
                     }
                     if canReorderRows, let last = deck.slides.last {
@@ -3470,13 +4242,11 @@ struct EditorView: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
             }
-            .coordinateSpace(name: "sidebar-viewport")
             .accessibilityIdentifier("sidebar-list")
-            .onScrollPhaseChange { _, phase in scrollingCards = phase == .decelerating || phase == .animating }
-            .onPreferenceChange(SidebarRowPositions.self) { positions in
-                guard !finding else { return }
-                let visible = positions.filter { $0.value >= -8 }.min { $0.value < $1.value }?.key
-                if sidebarVisibleChapter != visible { sidebarVisibleChapter = visible }
+            .onScrollPhaseChange { _, phase in
+                if !finding && !chapterStarts.isEmpty && (phase == .idle || phase == .decelerating) {
+                    updateSidebarVisibleChapter()
+                }
             }
             .overlay(alignment: .top) { if draggingPage != nil { scrollEdge(.top, using: scroll) } }
             .overlay(alignment: .bottom) { if draggingPage != nil { scrollEdge(.bottom, using: scroll) } }
@@ -3579,6 +4349,25 @@ private final class SidebarCards {
         views.setObject(view, forKey: id as NSUUID)
     }
 
+    func topVisibleCardID() -> UUID? {
+        var bestID: UUID?
+        var bestY = CGFloat.greatestFiniteMagnitude
+        let enumerator = views.keyEnumerator()
+        while let key = enumerator.nextObject() as? NSUUID {
+            guard let card = views.object(forKey: key),
+                  card.window != nil,
+                  let scrollView = card.enclosingScrollView,
+                  !card.bounds.isEmpty else { continue }
+            let clip = scrollView.contentView
+            let cardBounds = card.convert(card.bounds, to: clip)
+            if cardBounds.maxY >= clip.bounds.minY + 12 && cardBounds.minY < bestY {
+                bestY = cardBounds.minY
+                bestID = key as UUID
+            }
+        }
+        return bestID
+    }
+
     func reveal(_ id: UUID) -> Bool {
         guard let card = views.object(forKey: id as NSUUID),
               let scrollView = card.enclosingScrollView, !card.bounds.isEmpty else { return false }
@@ -3615,13 +4404,6 @@ private struct SidebarCardPosition: NSViewRepresentable {
 private struct DeferredSidebarRow<Content: View>: View {
     let content: () -> Content
     var body: some View { content() }
-}
-
-private struct SidebarRowPositions: PreferenceKey {
-    static let defaultValue: [UUID: CGFloat] = [:]
-    static func reduce(value: inout [UUID: CGFloat], nextValue: () -> [UUID: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, newer in newer })
-    }
 }
 
 private struct ReferenceFile: Identifiable {
@@ -3747,47 +4529,43 @@ enum PhotoStorage {
 private struct ObjectHitArea: View {
     let object: SlideObject
     let selected: Bool
-    let scale: CGFloat
-    let slideBackground: String
-    let images: [UUID: Data]
-    let canvas: SlideCanvas
+    let isMoving: Bool
+    let dragOffset: CGSize
     let select: (CGPoint) -> Void
     let edit: (CGPoint) -> Void
     let guide: (CGSize) -> Void
     let move: (CGSize) -> Void
-    @GestureState private var translation: CGSize? = nil
+    let cancelDrag: () -> Void
+    @GestureState private var dragging = false
 
     var body: some View {
         Rectangle()
             .fill(.clear)
             .contentShape(Rectangle())
             .overlay {
-                if translation != nil {
-                    Canvas { graphics, _ in
-                        var local = object
-                        local.x = 0
-                        local.y = 0
-                        graphics.withCGContext { context in
-                            context.translateBy(x: 0, y: canvas.height * scale)
-                            context.scaleBy(x: scale, y: -scale)
-                            SlideDrawing.draw(Slide(background: slideBackground, objects: [local]),
-                                              images: images, in: context, canvas: canvas)
-                        }
-                    }
-                    .clipped()
-                }
-                if selected || translation != nil {
-                    Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                if selected || isMoving || dragging {
+                    Rectangle()
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .offset(dragOffset)
+                        .allowsHitTesting(false)
                 }
             }
-            .onTapGesture(count:2,coordinateSpace:.local,perform:edit)
-            .accessibilityHint(object.canEditGraphic ? "双击编辑图表与图示" : (object.kind == .text ? "点击或双击编辑文字" : ""))
-            .onTapGesture(count:1,coordinateSpace:.local,perform:select)
+            .onTapGesture(count: 2, coordinateSpace: .local, perform: edit)
+            .accessibilityHint(
+                object.canEditGraphic ? "双击编辑图表与图示" :
+                (object.supportsInlineText || object.kind == .table ? "点击或双击编辑文字" : "")
+            )
+            .onTapGesture(count: 1, coordinateSpace: .local, perform: select)
             .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("slideCanvas"))
-                .updating($translation) { drag, state, _ in state = drag.translation }
+                .updating($dragging) { _, state, _ in state = true }
                 .onChanged { guide($0.translation) }
                 .onEnded { drag in move(drag.translation) })
-            .offset(translation ?? .zero)
+            .onChange(of: dragging) {
+                if !dragging { cancelDrag() }
+            }
+            .onDisappear {
+                if dragging { cancelDrag() }
+            }
             .accessibilityLabel(object.label)
     }
 }

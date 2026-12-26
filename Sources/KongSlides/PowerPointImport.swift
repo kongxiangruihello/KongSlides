@@ -589,7 +589,9 @@ extension PowerPoint {
                     (fill == nil && (element.child("style")?.child("fillRef")?.number("idx") ?? 0) > 0) {
                     note(.geometry, "「\(label)」的形状、边框或填充已简化。", object: object.id)
                 }
-                if fill != nil || stroke != nil {
+                let isTextBox = element.child("nvSpPr")?.child("cNvSpPr")?.value("txBox") == "1"
+                let combineShapeText = (fill != nil || stroke != nil) && textBody != nil && !text.isEmpty && !isTextBox && element.placeholder == nil && object.decorationSource == nil
+                if (fill != nil || stroke != nil) && !combineShapeText {
                     var background = object
                     if let preset, preset != "rect", OfficeDrawing.shapes.contains(preset) { background.presetShape = preset }
                     if let stroke { background.outline = ImportedBorder(color: stroke, width: min(100, max(0, (line?.number("w") ?? 12700) * factor))) }
@@ -636,7 +638,19 @@ extension PowerPoint {
                     if imported.approximateParagraph {
                         note(.paragraph, "「\(label)」的特殊段落格式、自动缩放或编号已简化。", object: object.id)
                     }
-                    append(object)
+                    if combineShapeText {
+                        let textRender = object
+                        var combined = object
+                        combined.kind = .rectangle
+                        if let preset, preset != "rect", OfficeDrawing.shapes.contains(preset) { combined.presetShape = preset }
+                        if let stroke { combined.outline = ImportedBorder(color: stroke, width: min(100, max(0, (line?.number("w") ?? 12700) * factor))) }
+                        if fill == nil { combined.hollow = true }
+                        combined.color = fill ?? "FFFFFF"
+                        combined.syncFromTextRenderObject(textRender)
+                        append(combined)
+                    } else {
+                        append(object)
+                    }
                 }
             }
             let connectorIndices = connectorTargets.isEmpty ? [:] :

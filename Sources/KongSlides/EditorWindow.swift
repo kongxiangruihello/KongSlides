@@ -120,6 +120,21 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func pastePlain(_ sender: Any?) {
+        if let textEditor = window?.firstResponder as? NSTextView {
+            textEditor.pasteAsPlainText(sender)
+        } else if session.screen == .editor {
+            session.pastePlainRequest = UUID()
+        }
+    }
+
+    @objc private func findAndReplace(_ sender: Any?) {
+        guard window?.isKeyWindow == true,
+              window?.attachedSheet == nil, NSApp.modalWindow == nil,
+              session.screen == .editor else { return }
+        session.findReplaceRequest = UUID()
+    }
+
     @objc private func applyTextFormat(_ item: NSMenuItem) {
         guard window?.isKeyWindow == true, window?.attachedSheet == nil, NSApp.modalWindow == nil,
               session.screen == .editor,
@@ -246,10 +261,12 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         item(edit, "剪切", #selector(cut(_:)), "x", target: self)
         item(edit, "复制", #selector(copy(_:)), "c", target: self)
         item(edit, "粘贴", #selector(paste(_:)), "v", target: self)
+        item(edit, "粘贴并匹配样式", #selector(pastePlain(_:)), "v", target: self, modifiers: [.command, .option, .shift])
         item(edit, "全选", #selector(NSText.selectAll(_:)), "a")
 
         edit.addItem(.separator())
         item(edit, "查找整个课件…", #selector(findInSlides(_:)), "f", target: self)
+        item(edit, "查找与替换…", #selector(findAndReplace(_:)), "f", target: self, modifiers: [.command, .option])
         item(edit, "查找下一页", #selector(findInSlides(_:)), "g", target: self)
         edit.items.last?.tag = 1
         item(edit, "查找上一页", #selector(findInSlides(_:)), "g", target: self, modifiers: [.command, .shift])
@@ -277,9 +294,16 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
         formatItem(format, "右对齐", .alignRight, "r", modifiers: [.command, .shift])
         formatItem(format, "两端对齐", .alignJustified, "j", modifiers: [.command, .shift])
         format.addItem(.separator())
+        formatItem(format, "顶端对齐", .alignTop)
+        formatItem(format, "垂直居中", .alignMiddle)
+        formatItem(format, "底端对齐", .alignBottom)
+        format.addItem(.separator())
         formatItem(format, "复制文字格式", .copyFormat, "c", modifiers: [.command, .option])
         formatItem(format, "粘贴文字格式", .pasteFormat, "v", modifiers: [.command, .option])
         format.addItem(.separator())
+        formatItem(format, "框高随文字自动撑开", .autoFitGrow)
+        formatItem(format, "溢出时自动缩小字号", .autoFitShrink)
+        formatItem(format, "固定文本框尺寸", .autoFitNone)
         formatItem(format, "自适应文字高度", .autoFitHeight)
 
         let navigation = addMenu("导航")

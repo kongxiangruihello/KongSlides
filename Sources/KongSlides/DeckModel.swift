@@ -4,9 +4,24 @@ enum Palette {
     static let ink = "23253A"
     static let paper = "F8F5EE"
     static let indigo = "5045A8"
+
+    static func isDarkFill(_ hex: String) -> Bool {
+        guard hex.utf8.count == 6, let rgb = Int(hex, radix: 16) else { return false }
+        let r = Double((rgb >> 16) & 255) / 255.0
+        let g = Double((rgb >> 8) & 255) / 255.0
+        let b = Double(rgb & 255) / 255.0
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return luminance < 0.52
+    }
 }
 
 struct SlideTextLayout: Codable, Equatable {
+    enum AutoFit: String, Codable, CaseIterable {
+        case grow
+        case shrink
+        case fixed = "none"
+    }
+
     struct Insets: Codable, Equatable {
         var left = 0.0
         var top = 0.0
@@ -20,6 +35,7 @@ struct SlideTextLayout: Codable, Equatable {
     var anchor: String?
     var noWrap: Bool?
     var westernFont: String?
+    var autoFit: AutoFit?
 
     var isValid: Bool {
         let edges = [insets.left, insets.top, insets.right, insets.bottom]
@@ -257,10 +273,82 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var graphicData: CourseGraphic?
     var vectorPDF: Data?
     var buildEffect: LectureEffect?
+    var hasShapeText: Bool?
+    var shapeTextColor: String?
 
     var isLocked: Bool { locked == true }
 
     var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
+    var supportsInlineText: Bool { (kind == .text || kind == .rectangle) && !isLocked }
+
+    var hasRenderedText: Bool {
+        kind == .text || (kind == .rectangle && hasShapeText == true && !text.isEmpty)
+    }
+
+    var resolvedTextColor: String {
+        if kind == .rectangle {
+            if let shapeTextColor, shapeTextColor.utf8.count == 6, Int(shapeTextColor, radix: 16) != nil {
+                return shapeTextColor
+            }
+            return hollow == true ? color : (Palette.isDarkFill(color) ? "FFFFFF" : Palette.ink)
+        }
+        return color
+    }
+
+    var asTextRenderObject: SlideObject {
+        guard kind == .rectangle else { return self }
+        var copy = self
+        copy.kind = .text
+        if hasShapeText != true {
+            copy.text = ""
+            copy.textRuns = nil
+        }
+        copy.color = resolvedTextColor
+        if copy.textLayout == nil {
+            copy.textLayout = SlideTextLayout(
+                insets: .init(left: 10, top: 8, right: 10, bottom: 8),
+                paragraphs: [SlideParagraph(alignment: .center)],
+                anchor: "ctr",
+                autoFit: .shrink
+            )
+        }
+        return copy
+    }
+
+    mutating func syncFromTextRenderObject(_ edited: SlideObject) {
+        if kind == .rectangle {
+            text = edited.text
+            fontSize = edited.fontSize
+            bold = edited.bold
+            shapeTextColor = edited.color
+            textLayout = edited.textLayout
+            textRuns = edited.textRuns
+            characterStyle = edited.characterStyle
+            typeOptions = edited.typeOptions
+            hasShapeText = edited.text.isEmpty ? nil : true
+        } else {
+            self = edited
+        }
+    }
+
+    mutating func prepareShapeForTextEditing() {
+        guard kind == .rectangle, hasShapeText != true else { return }
+        text = ""
+        fontSize = 24
+        textRuns = nil
+        characterStyle = nil
+        shapeTextColor = resolvedTextColor
+        if textLayout == nil {
+            textLayout = SlideTextLayout(
+                insets: .init(left: 10, top: 8, right: 10, bottom: 8),
+                paragraphs: [SlideParagraph(alignment: .center)],
+                anchor: "ctr",
+                autoFit: .shrink
+            )
+        }
+        hasShapeText = true
+    }
 
     mutating func replaceText(with value: String, typingStyle: SlideTextRun? = nil) {
         remapTextRuns(to: value, insertedStyle: typingStyle)
@@ -299,7 +387,11 @@ struct SlideObject: Codable, Identifiable, Equatable {
         switch kind {
         case .text: return text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框"
         case .image: return movie == nil ? "图片" : (movie?.format.audio == true ? "音频" : "视频")
-        case .rectangle: return "矩形"
+        case .rectangle:
+            if hasShapeText == true, let first = text.split(separator: "\n").first, !first.isEmpty {
+                return "形状：" + String(first.prefix(22))
+            }
+            return "矩形"
         case .table: return "表格"
         case .connector: return "连接线"
         }
@@ -352,7 +444,7 @@ struct Slide: Codable, Identifiable, Equatable {
     var isBackup: Bool { hiddenInShow == true }
 
     var title: String {
-        let title = objects.lazy.filter { $0.kind == .text && $0.decorationSource == nil && $0.isCourseFooter != true && $0.sourcePreview != true }
+        let title = objects.lazy.filter { $0.hasRenderedText && $0.decorationSource == nil && $0.isCourseFooter != true && $0.sourcePreview != true }
             .map { $0.text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框" }.first
         return title ?? "空白页"
     }
@@ -436,7 +528,8 @@ struct Deck: Codable, Equatable {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                 }
-                guard object.buildEffect?.valid != false, object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
+                let validShapeText = object.shapeTextColor.map { $0.utf8.count == 6 && Int($0, radix: 16) != nil } ?? true
+                guard validShapeText, object.buildEffect?.valid != false, object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,
                       object.characterStyle?.isValid != false, object.pictureCrop?.isValid != false,

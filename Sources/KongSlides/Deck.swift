@@ -67,6 +67,9 @@ enum SlideDrawing {
                     context.addPath(path)
                     context.strokePath()
                 }
+                if object.hasShapeText == true && !object.text.isEmpty {
+                    drawText(object.asTextRenderObject, in: rect, context: context)
+                }
             case .image:
                 drawPicture(object,in:rect,images:images,context:context,minds:minds,cachedPicture:cachedPicture)
             case .text:
