@@ -1,6 +1,10 @@
 # KongSlides
 
-KongSlides 1.4.4 是面向高校课堂的 macOS 课件编辑与放映应用。应用使用 SwiftUI 与 AppKit，文档和素材保存在本机。最低支持 macOS 15。
+KongSlides 1.4.5 是面向高校课堂的 macOS 课件编辑与放映应用。应用使用 SwiftUI 与 AppKit，文档和素材保存在本机。最低支持 macOS 15。
+
+## 1.4.5 演示图标更新
+
+橙色底板上保留投影幕布和播放键，方便在 Dock 中识别。
 
 ## 1.4.4 画布流畅渲染与深度文字编辑体验
 
