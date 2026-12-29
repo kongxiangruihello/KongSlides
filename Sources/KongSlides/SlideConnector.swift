@@ -107,7 +107,7 @@ struct SlideConnector: Codable, Equatable {
                              hidden: Set<UUID> = [], radius: CGFloat = 22) -> SnapCandidate? {
         var best: (candidate: SnapCandidate, distance: CGFloat)?
         for candidate in anchorCandidates(among: objects, excluding: excluding, hidden: hidden) {
-            let dist = hypot(candidate.point.x - point.x, candidate.point.y - point.y)
+            let dist = CGFloat(hypot(candidate.point.x - point.x, candidate.point.y - point.y))
             guard dist <= radius else { continue }
             if let current = best {
                 if dist < current.distance { best = (candidate, dist) }
@@ -126,14 +126,14 @@ struct SlideConnector: Codable, Equatable {
             return (hit.point, hit.attachment)
         }
         if constrainAngle {
-            let dx = proposed.x - fixed.x
-            let dy = proposed.y - fixed.y
+            let dx = Double(proposed.x - fixed.x)
+            let dy = Double(proposed.y - fixed.y)
             let length = hypot(dx, dy)
             guard length > 1 else { return (proposed, nil) }
             let rawAngle = atan2(dy, dx)
             let snappedAngle = (rawAngle / (.pi / 4)).rounded() * (.pi / 4)
-            let point = CGPoint(x: fixed.x + cos(snappedAngle) * length,
-                                y: fixed.y + sin(snappedAngle) * length)
+            let point = CGPoint(x: fixed.x + CGFloat(cos(snappedAngle) * length),
+                                y: fixed.y + CGFloat(sin(snappedAngle) * length))
             return (point, nil)
         }
         return (proposed, nil)

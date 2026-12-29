@@ -688,6 +688,6 @@ struct SpaceHandPanOverlay: NSViewRepresentable {
 
 private extension CGFloat {
     func clamped(_ range: ClosedRange<CGFloat>) -> CGFloat {
-        isFinite ? min(range.upperBound, max(range.lowerBound, self)) : range.lowerBound
+        isFinite ? Swift.min(range.upperBound, Swift.max(range.lowerBound, self)) : range.lowerBound
     }
 }
