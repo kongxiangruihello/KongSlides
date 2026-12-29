@@ -229,10 +229,20 @@ extension SlideTable {
         }
     }
 
+    private func cellCovering(_ idOrCoord: String) -> Cell? {
+        if let direct = cells.first(where: { $0.id == idOrCoord }) { return direct }
+        let parts = idOrCoord.split(separator: ":")
+        guard parts.count == 2, let r = Int(parts[0]), let c = Int(parts[1]) else { return nil }
+        return cells.first {
+            r >= $0.row && r < ($0.row + $0.rowSpan) &&
+            c >= $0.column && c < ($0.column + $0.columnSpan)
+        }
+    }
+
     func cellsInRegion(from firstID: String, to secondID: String) -> Set<String> {
-        guard let first = cells.first(where: { $0.id == firstID }),
-              let second = cells.first(where: { $0.id == secondID }) else {
-            return Set([firstID, secondID].filter { id in cells.contains { $0.id == id } })
+        guard let first = cellCovering(firstID),
+              let second = cellCovering(secondID) else {
+            return Set([firstID, secondID].compactMap { cellCovering($0)?.id })
         }
         var minRow = min(first.row, second.row)
         var maxRow = max(first.row + first.rowSpan, second.row + second.rowSpan)
