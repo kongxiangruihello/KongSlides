@@ -332,7 +332,7 @@ extension PowerPoint {
                             copy.id = UUID()
                             copy.groupID = group
                             if copy.kind == .rectangle, let id = scopedID(copy.sourceShapeID),
-                               element.child("spPr")?.child("prstGeom")?.value("prst") == "rect" {
+                               ["rect", "roundRect", "ellipse", "diamond"].contains(element.child("spPr")?.child("prstGeom")?.value("prst") ?? "rect") {
                                 shapesBySourceID[id] = copy.id
                             }
                             slide.objects.append(copy)
@@ -370,7 +370,7 @@ extension PowerPoint {
                         editable.sourceGroups = ids
                     }
                     if editable.kind == .rectangle,
-                       element.child("spPr")?.child("prstGeom")?.value("prst") == "rect",
+                       ["rect", "roundRect", "ellipse", "diamond"].contains(element.child("spPr")?.child("prstGeom")?.value("prst") ?? "rect"),
                        let id = scopedID(element.powerPointObjectID) {
                         shapesBySourceID[id] = editable.id
                     }

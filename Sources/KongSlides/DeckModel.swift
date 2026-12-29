@@ -388,10 +388,11 @@ struct SlideObject: Codable, Identifiable, Equatable {
         case .text: return text.split(separator: "\n").first.map { String($0.prefix(26)) } ?? "文本框"
         case .image: return movie == nil ? "图片" : (movie?.format.audio == true ? "音频" : "视频")
         case .rectangle:
+            let baseTitle = SlideShapeCatalog.title(for: presetShape)
             if hasShapeText == true, let first = text.split(separator: "\n").first, !first.isEmpty {
-                return "形状：" + String(first.prefix(22))
+                return "\(baseTitle)：" + String(first.prefix(22))
             }
-            return "矩形"
+            return baseTitle
         case .table: return "表格"
         case .connector: return "连接线"
         }

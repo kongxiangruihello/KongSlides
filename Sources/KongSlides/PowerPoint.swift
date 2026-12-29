@@ -116,7 +116,11 @@ enum PowerPoint {
                                            ("slide", "../slides/slide\(number).xml")])))
             }
             var groupNumber = slide.objects.count + 2
-            let shapeIDs = Dictionary(uniqueKeysWithValues: slide.objects.enumerated().map { ($0.element.id, $0.offset + 2) })
+            let cardinalConnectorShapes: Set<String> = ["rect", "roundRect", "ellipse", "diamond"]
+            let shapeIDs = Dictionary(uniqueKeysWithValues: slide.objects.enumerated().compactMap { offset, item -> (UUID, Int)? in
+                guard item.kind == .rectangle, cardinalConnectorShapes.contains(item.presetShape ?? "rect") else { return nil }
+                return (item.id, offset + 2)
+            })
             var fragments = [(path: [String], frame: CGRect, content: String)]()
             for (index, object) in slide.objects.enumerated() {
                 var members = ""

@@ -7,8 +7,8 @@ if [[ "$(uname -s)" != Darwin ]]; then
     exit 1
 fi
 
-swift build -c release
-binary_dir="$(swift build -c release --show-bin-path)"
+swift build -c release --arch arm64
+binary_dir="$(swift build -c release --arch arm64 --show-bin-path)"
 bundle="dist/KongSlides.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
 icon_workspace="$(mktemp -d)"
@@ -22,6 +22,8 @@ done
 /usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/KongSlides.icns"
 cp "$binary_dir/KongSlides" "$bundle/Contents/MacOS/KongSlides"
 cp "$binary_dir/KongSlidesUpdater" "$bundle/Contents/Helpers/KongSlidesUpdater"
+lipo "$bundle/Contents/MacOS/KongSlides" -verify_arch arm64
+lipo "$bundle/Contents/Helpers/KongSlidesUpdater" -verify_arch arm64
 codesign --force --sign - "$bundle/Contents/Helpers/KongSlidesUpdater"
 cp Scripts/Info.plist "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
