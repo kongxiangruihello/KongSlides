@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Run tests
@@ -34,8 +34,9 @@ jobs:
       - name: Check native playback linkage in release binary
         run: |
           app=dist/KongSlides.app/Contents/MacOS/KongSlides
-          otool -L "$app" | grep '/AVKit.framework/'
-          nm -u "$app" > /tmp/kongslides-imports.txt
+          lipo "$app" -verify_arch arm64
+          otool -arch arm64 -L "$app" | grep '/AVKit.framework/'
+          nm -arch arm64 -u "$app" > /tmp/kongslides-imports.txt
           if grep -E 'AVAudioRecorder|AVCaptureDevice' /tmp/kongslides-imports.txt; then exit 1; fi
           grep 'OBJC_CLASS_.*AVPlayerView' /tmp/kongslides-imports.txt
           if grep 'VideoPlayer' /tmp/kongslides-imports.txt; then exit 1; fi
