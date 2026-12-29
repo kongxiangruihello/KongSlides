@@ -33,12 +33,15 @@ struct EditorFormattingToolbar: View {
     let paintReady: Bool
     var paintLocked: Bool = false
     let paint: () -> Void
+    var insertShape: ((String, Int) -> Void)? = nil
+    var insertConnector: ((SlideConnector.Arrow, SlideConnector.Arrow) -> Void)? = nil
     @AppStorage("formatToolbarOrder") private var storedOrder = ""
     @AppStorage("formatToolbarOverflow") private var storedOverflow = ""
     @State private var fontFamilies: [String] = []
     @State private var customSize = false
     @State private var paragraphTarget: ParagraphTarget?
     @State private var sizeInput = ""
+    @State private var showShapePicker = false
 
     private let sizes: [Double] = [8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
     private var textRanges: [Range<Int>] { ranges.filter { !$0.isEmpty } }
@@ -163,11 +166,28 @@ struct EditorFormattingToolbar: View {
     @ViewBuilder
     private func group(_ item: FormattingGroup, compact: Bool = false) -> some View {
         if item == .insert {
-            Button(action: insertTextBox) { Label("文本框", systemImage: "textbox") }
-                .buttonStyle(.bordered)
-                .help("添加文本框（⌘⇧T）")
-                .accessibilityIdentifier("insert-text-box")
-                .keyboardShortcut("t", modifiers: [.command, .shift])
+            HStack(spacing: 4) {
+                Button(action: insertTextBox) { Label("文本框", systemImage: "textbox") }
+                    .buttonStyle(.bordered)
+                    .help("添加文本框（⌘⇧T）")
+                    .accessibilityIdentifier("insert-text-box")
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                if let insertShape {
+                    Button { showShapePicker.toggle() } label: { Label("形状", systemImage: "square.on.circle") }
+                        .buttonStyle(.bordered)
+                        .help("插入形状、箭头与连接线")
+                        .accessibilityIdentifier("insert-shape")
+                        .popover(isPresented: $showShapePicker, arrowEdge: .bottom) {
+                            ShapePickerPopover(insertShape: { preset, style in
+                                showShapePicker = false
+                                insertShape(preset, style)
+                            }, insertConnector: { start, end in
+                                showShapePicker = false
+                                insertConnector?(start, end)
+                            })
+                        }
+                }
+            }
         } else {
             HStack(spacing: 4) {
                 switch item {
