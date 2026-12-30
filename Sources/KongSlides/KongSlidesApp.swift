@@ -201,6 +201,9 @@ struct EditorView: View {
     @FocusState private var findFocused: Bool
     @State private var previewPlayback = MoviePlayback()
     @State private var presenter = PresentationController()
+    @State private var codeComposerSheet = false
+    @State private var lastLectureInk: [UUID: [PresentationStroke]] = [:]
+    @State private var inkExportSheet = false
 
     init(document: Binding<SlidesDocument>, session: EditorFileSession, documentIdentity: UUID) {
         _document = document
@@ -279,6 +282,15 @@ struct EditorView: View {
                 },
                 insertConnector: { startArrow, endArrow in
                     addConnector(startArrow: startArrow, endArrow: endArrow)
+                },
+                insertRoutedConnector: { startArrow, endArrow, routing in
+                    addConnector(startArrow: startArrow, endArrow: endArrow, routing: routing)
+                },
+                openCodeComposer: {
+                    codeComposerSheet = true
+                },
+                insertAcademicSymbol: { text, baseline in
+                    insertSymbolOrExpression(text, baseline: baseline)
                 }
             )
             }.disabled(inlineGraphic != nil || cropTarget != nil)
@@ -444,6 +456,46 @@ struct EditorView: View {
         }
         .sheet(isPresented: $pageJumpSheet, onDismiss: applyPageJump) {
             PageJumpView(currentPage: index + 1, pageCount: deck.slides.count) { pendingJump = $0 }
+        }
+        .sheet(isPresented: $codeComposerSheet) {
+            CodeBlockComposerSheet(canvas: deck.pageCanvas) { object in
+                addObject(object)
+            }
+        }
+        .sheet(isPresented: $inkExportSheet) {
+            let strokeCount = lastLectureInk.values.reduce(0) { $0 + $1.count }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("课堂板书保留与导出").font(.title3.bold())
+                Text("本次放映共在 \(lastLectureInk.count) 页幻灯片上留下了 \(strokeCount) 笔课堂板书。可导出为带板书的矢量 PDF 或高清图片供课后复习分发。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("导出整份课件（含板书标注）PDF…") {
+                        inkExportSheet = false
+                        exportAnnotatedLecturePDF(onlyAnnotated: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("仅导出有板书的 \(lastLectureInk.count) 页 PDF…") {
+                        inkExportSheet = false
+                        exportAnnotatedLecturePDF(onlyAnnotated: true)
+                    }
+                    Button("导出带板书高清 PNG 文件夹…") {
+                        inkExportSheet = false
+                        exportDeckPNGFolder(slideIDs: nil, withInk: true)
+                    }
+                }
+                HStack {
+                    Button("清除本次板书缓存", role: .destructive) {
+                        lastLectureInk.removeAll()
+                        inkExportSheet = false
+                    }
+                    Spacer()
+                    Button("稍后在导出菜单处理") { inkExportSheet = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 470)
         }
         .onChange(of: session.homeAction, initial: true) { _, request in
             guard session.identity == documentIdentity, let request else { return }
@@ -963,16 +1015,37 @@ struct EditorView: View {
                     }
                 }
                 Button("投影 PDF…", action: exportProjectionPDF)
+                if !lastLectureInk.isEmpty {
+                    Button("上次课堂板书 PDF（\(lastLectureInk.count) 页含板书）…") {
+                        inkExportSheet = true
+                    }
+                }
                 Divider()
                 Button("教师讲稿…") { exportTeachingPDF(.teacher) }
                 Menu("学生配布稿") {
+                    Button("每页 1 张（大图 + 笔记线）…") { exportTeachingPDF(.studentOne) }
                     Button("每页 2 张…") { exportTeachingPDF(.studentTwo) }
                     Button("每页 3 张…") { exportTeachingPDF(.studentThree) }
+                    Button("每页 4 张（2×2 网格）…") { exportTeachingPDF(.studentFour) }
+                    Button("每页 6 张（3×2 网格）…") { exportTeachingPDF(.studentSix) }
+                }
+                Button("一键双出（学生版 + 教师讲稿 PDF）…") {
+                    exportDualHandoutPDFs(studentFormat: .studentThree, includeBackups: false)
                 }
                 Divider()
+                Menu("高清图片（2x PNG）") {
+                    Button("导出当前页 PNG…") { exportCurrentSlidePNG() }
+                    Button("导出所选 \(selectedPages.count) 页 PNG 文件夹…") {
+                        exportDeckPNGFolder(slideIDs: selectedPages)
+                    }.disabled(selectedPages.isEmpty)
+                    Button("导出整份课件 PNG 文件夹…") {
+                        exportDeckPNGFolder(slideIDs: nil)
+                    }
+                }
                 Menu("导出所选 \(selectedPages.count) 页") {
                     Button("另存 PPTX…") { exportSelected(selectedPages, format: .powerPoint) }
                     Button("导出 PDF…") { exportSelected(selectedPages, format: .projection) }
+                    Button("导出高清 PNG 文件夹…") { exportDeckPNGFolder(slideIDs: selectedPages) }
                 }.disabled(selectedPages.isEmpty)
                 Menu("授课资料包") {
                     Button("整份课件…") { exportClassroomPackage() }
@@ -1601,6 +1674,18 @@ struct EditorView: View {
                             .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
                             .id(object.id)
                             .zIndex(2)
+                            if object.kind == .rectangle && !object.canEditGraphic && activeTransform == nil {
+                                ShapeQuickFlowHandles(
+                                    object: object,
+                                    scale: scale,
+                                    canvas: deck.pageCanvas
+                                ) { edge in
+                                    extendFlowFromShape(object.id, direction: edge)
+                                }
+                                .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
+                                .id("flow-\(object.id.uuidString)")
+                                .zIndex(2.1)
+                            }
                         }
                     }
                     miniToolbarOverlay(scale: scale)
@@ -2116,6 +2201,17 @@ struct EditorView: View {
                         }
                     }
                     if object.kind == .table && !object.isLocked, let table = object.table {
+                        Menu("学术表格样式") {
+                            ForEach(SlideTable.TableStylePreset.allCases) { preset in
+                                Button(preset.title) { applyTablePreset(object.id, preset: preset) }
+                            }
+                        }
+                        Menu("单元格框线") {
+                            ForEach(SlideTable.CellBorderSelectionEdge.allCases) { edge in
+                                Button(edge.title) { updateTableCellBorders(object.id, edge: edge) }
+                            }
+                        }
+                        Divider()
                         if selectedObjects == [object.id] && table.canMergeCells(selectedTableCells) {
                             Button("合并所选单元格") { mergeSelectedTableCells(object.id) }
                         }
@@ -2131,6 +2227,15 @@ struct EditorView: View {
                     }
                     if object.canDragCrop { Button("裁剪图片…") { startCrop(object) } }
                     pictureSaveOptions(object)
+                    if !object.isLocked {
+                        Divider()
+                        let targets = selectedObjects.contains(object.id) ? selectedObjects : [object.id]
+                        Menu("叠放层次") {
+                            ForEach(ObjectLayerStep.allCases, id: \.self) { step in
+                                Button(step.title) { stepObjectLayers(for: targets, step: step) }
+                            }
+                        }
+                    }
                 }
                 .overlay(alignment: .topTrailing) { if objectID == object.id { overflowIndicator(object) } }
                 .position(x: object.x * scale + width / 2, y: object.y * scale + height / 2)
@@ -2257,6 +2362,14 @@ struct EditorView: View {
                             Button(match.title) { matchSelectedObjectSizes(match) }
                         }
                     }
+                    Menu("叠放层次") {
+                        ForEach(ObjectLayerStep.allCases, id: \.self) { step in
+                            Button(step.title) { stepObjectLayers(for: selectedObjects, step: step) }
+                        }
+                    }
+                    Button("删除所选 \(selectedObjects.count) 个对象", role: .destructive) {
+                        removeSelectedObjects()
+                    }
                 } else if let selection {
                     let object = slide.objects[selection]
                     Text(object.label).font(.headline).lineLimit(2)
@@ -2316,6 +2429,16 @@ struct EditorView: View {
                         } else if let table = object.table {
                             let activeCells = Set(selectedTableCells.filter { id in table.cells.contains { $0.id == id } })
                             Text("\(table.rows.count) 行 × \(table.columns.count) 列").font(.caption)
+                            Menu("学术表格样式") {
+                                ForEach(SlideTable.TableStylePreset.allCases) { preset in
+                                    Button(preset.title) { applyTablePreset(object.id, preset: preset) }
+                                }
+                            }
+                            Menu(activeCells.isEmpty ? "整表单元格框线" : "所选单元格框线") {
+                                ForEach(SlideTable.CellBorderSelectionEdge.allCases) { edge in
+                                    Button(edge.title) { updateTableCellBorders(object.id, edge: edge) }
+                                }
+                            }
                             if !activeCells.isEmpty {
                                 Text("已选 \(activeCells.count) 个单元格（Shift+点击选区域）")
                                     .font(.caption2).foregroundStyle(.secondary)
@@ -2353,20 +2476,37 @@ struct EditorView: View {
                                         return SlideShapeCatalog.all.contains(where: { $0.preset == current }) ? current : "rect"
                                     },
                                     set: { preset in
-                                        objectBinding(object.id, \.presetShape, fallback: nil).wrappedValue = preset == "rect" ? nil : preset
+                                        updateShapeAppearance(object.id) { shape in
+                                            shape.presetShape = preset == "rect" ? nil : preset
+                                            if preset != "roundRect" { shape.cornerRadius = nil }
+                                        }
                                     }
                                 )) {
                                     ForEach(SlideShapeCatalog.all) { spec in
                                         Text(spec.title).tag(spec.preset)
                                     }
                                 }
+                                Toggle("空心（无填充）", isOn: Binding(
+                                    get: { object.hollow == true },
+                                    set: { enabled in
+                                        updateShapeAppearance(object.id) { shape in
+                                            shape.hollow = enabled ? true : nil
+                                            if enabled && (shape.outline == nil || (shape.outline?.width ?? 0) <= 0) {
+                                                shape.outline = ImportedBorder(color: shape.color, width: 2.0)
+                                            }
+                                        }
+                                    }
+                                ))
                             }
                             let colorTitle = object.kind == .text ? "文字颜色" : object.kind == .connector ? "线条颜色" : "填充颜色"
-                            colorMenu(colorTitle,
-                                      selection: objectBinding(object.id, \.color, fallback: Palette.ink),
-                                      colors: [("墨黑", Palette.ink), ("靛蓝", Palette.indigo), ("砖红", "A34E42"),
-                                               ("墨绿", "286B61"), ("淡蓝", "EDF2FC"), ("纯白", "FFFFFF")])
+                            if object.kind != .rectangle || object.hollow != true {
+                                colorMenu(colorTitle,
+                                          selection: objectBinding(object.id, \.color, fallback: Palette.ink),
+                                          colors: [("墨黑", Palette.ink), ("靛蓝", Palette.indigo), ("砖红", "A34E42"),
+                                                   ("墨绿", "286B61"), ("淡蓝", "EDF2FC"), ("纯白", "FFFFFF")])
+                            }
                             if object.kind == .rectangle && !object.canEditGraphic {
+                                shapeOutlineAndRadiusControls(object)
                                 Button(object.hasShapeText == true ? "编辑形状文字" : "添加形状文字") {
                                     beginShapeTextEditing(object.id, clickPoint: nil)
                                 }
@@ -2415,10 +2555,13 @@ struct EditorView: View {
                                         Text("°").foregroundStyle(.secondary)
                                     }
                                 }
-                                HStack {
-                                    Button("置顶") { changeLayer(object.id, front: true) }
-                                    Button("置底") { changeLayer(object.id, front: false) }
+                                HStack(spacing: 6) {
+                                    Button("置顶") { stepObjectLayers(for: [object.id], step: .toFront) }
+                                    Button("上移") { stepObjectLayers(for: [object.id], step: .forward) }
+                                    Button("下移") { stepObjectLayers(for: [object.id], step: .backward) }
+                                    Button("置底") { stepObjectLayers(for: [object.id], step: .toBack) }
                                 }
+                                .controlSize(.small)
                             }.padding(.top, 6)
                         }
                         Button("删除对象", role: .destructive) { removeObject(object.id) }
@@ -2471,14 +2614,21 @@ struct EditorView: View {
                 }
     }
 
-    private func addConnector(startArrow: SlideConnector.Arrow = .none, endArrow: SlideConnector.Arrow) {
+    private func addConnector(
+        startArrow: SlideConnector.Arrow = .none,
+        endArrow: SlideConnector.Arrow,
+        routing: SlideConnector.Routing = .straight
+    ) {
         let midY = deck.pageCanvas.height * 0.34
         let startX = max(48, deck.pageCanvas.width * 0.32)
         let endX = min(deck.pageCanvas.width - 48, startX + 240)
+        let offsetY = routing == .straight ? 0.0 : 28.0
+        var style = SlideConnector(startArrow: startArrow, endArrow: endArrow)
+        style.routing = routing
         if let line = SlideConnector.object(
-            from: CGPoint(x: startX, y: midY),
-            to: CGPoint(x: endX, y: midY),
-            style: SlideConnector(startArrow: startArrow, endArrow: endArrow),
+            from: CGPoint(x: startX, y: midY - offsetY),
+            to: CGPoint(x: endX, y: midY + offsetY),
+            style: style,
             color: Palette.indigo
         ) {
             addObject(line)
@@ -2496,6 +2646,9 @@ struct EditorView: View {
                     })
         }
         return VStack(alignment: .leading, spacing: 6) {
+            Picker("连线路径", selection: field(\.routing)) {
+                ForEach(SlideConnector.Routing.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
             Picker("起点箭头", selection: field(\.startArrow)) {
                 ForEach(SlideConnector.Arrow.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -2908,7 +3061,29 @@ struct EditorView: View {
         let pages = selectedPages.isEmpty ? [slide.id] : selectedPages
         if modifiers.isEmpty, [51, 117].contains(event.keyCode) {
             if pageCommands { pendingDeletion = pages; return true }
-            if let objectID { removeObject(objectID); return true }
+            if !selectedObjects.isEmpty { removeSelectedObjects(); return true }
+        }
+        if !pageCommands, editingID == nil, !selectedObjects.isEmpty {
+            if modifiers == [.command, .option] {
+                if event.charactersIgnoringModifiers == "]" {
+                    stepObjectLayers(for: selectedObjects, step: .forward)
+                    return true
+                }
+                if event.charactersIgnoringModifiers == "[" {
+                    stepObjectLayers(for: selectedObjects, step: .backward)
+                    return true
+                }
+            }
+            if modifiers == [.command, .option, .shift] {
+                if event.charactersIgnoringModifiers == "]" || event.keyCode == 30 {
+                    stepObjectLayers(for: selectedObjects, step: .toFront)
+                    return true
+                }
+                if event.charactersIgnoringModifiers == "[" || event.keyCode == 33 {
+                    stepObjectLayers(for: selectedObjects, step: .toBack)
+                    return true
+                }
+            }
         }
         if modifiers == [.command, .shift], ["=", "+"].contains(event.charactersIgnoringModifiers) {
             zoomPercent = ((zoomPercent ?? 100) + 25).clamped(25...400)
@@ -2938,16 +3113,25 @@ struct EditorView: View {
             return pasteSelection()
         case "d":
             if pageCommands { duplicateSlides(pages); return true }
-            guard let selection else { return false }
-            let box = SlideClipboard(slides: [Slide(objects: [slide.objects[selection]])], images: deck.images, canvas: deck.pageCanvas)
+            let targets = slide.objects.filter { selectedObjects.contains($0.id) }
+            guard !targets.isEmpty else { return false }
+            let box = SlideClipboard(slides: [Slide(objects: targets)], images: deck.images, canvas: deck.pageCanvas)
             insert(box, at: index, asObject: true)
             return true
         case "[", "]":
             stepVisitHistory(backward: event.charactersIgnoringModifiers == "[")
             return true
         case "a":
-            guard pageCommands else { return false }
-            selectedPageIDs = Set(visibleSlides.map(\.id))
+            if pageCommands {
+                selectedPageIDs = Set(visibleSlides.map(\.id))
+                return true
+            }
+            guard editingID == nil else { return false }
+            let selectable = slide.selectableObjectIDs(excluding: hiddenObjects)
+            guard !selectable.isEmpty else { return false }
+            clearObjectSelection()
+            objectID = selectable.first
+            additionalObjects = Set(selectable.dropFirst())
             return true
         default:
             return false
@@ -2966,6 +3150,7 @@ struct EditorView: View {
             updated.objects[i].x += dx
             updated.objects[i].y += dy
         }
+        updated.resolveConnectorAttachments()
         document.deck.slides[index] = updated
     }
 
@@ -2975,9 +3160,8 @@ struct EditorView: View {
             pendingDeletion = pages
             return true
         }
-        guard let id = objectID, slide.objects.first(where: { $0.id == id })?.isLocked != true,
-              copySelection(pages) else { return false }
-        removeObject(id)
+        guard !selectedObjects.isEmpty, copySelection(pages) else { return false }
+        removeSelectedObjects()
         return true
     }
 
@@ -2988,8 +3172,9 @@ struct EditorView: View {
             payload = SlideClipboard(slides: deck.slides.filter { pages.contains($0.id) }, images: deck.images, canvas: deck.pageCanvas)
             type = Self.pagePasteboard
         } else {
-            guard let selection else { return false }
-            payload = SlideClipboard(slides: [Slide(objects: [slide.objects[selection]])], images: deck.images, canvas: deck.pageCanvas)
+            let targets = slide.objects.filter { selectedObjects.contains($0.id) }
+            guard !targets.isEmpty else { return false }
+            payload = SlideClipboard(slides: [Slide(objects: targets)], images: deck.images, canvas: deck.pageCanvas)
             type = Self.objectPasteboard
         }
         guard let data = try? JSONEncoder().encode(payload) else { return false }
@@ -3041,15 +3226,20 @@ struct EditorView: View {
 
     private func insert(_ clipboard: SlideClipboard, at position: Int, asObject: Bool) {
         var updated = deck
-        let copies = clipboard.copies(into: &updated)
         if asObject {
-            guard copies.count == 1, var object = copies.first?.objects.first, copies.first?.objects.count == 1 else { return }
-            object.x = (object.x + 12).clamped(-10_000...10_000)
-            object.y = (object.y + 12).clamped(-10_000...10_000)
-            updated.slides[index].objects.append(object)
+            let pasted = clipboard.pastedObjects(into: &updated)
+            guard !pasted.isEmpty else { return }
+            updated.slides[index].objects.append(contentsOf: pasted)
             document.deck = updated
-            objectID = object.id
+            editingID = nil
+            editingTableCellID = nil
+            miniToolbarRect = nil
+            selectedTextRanges = []
+            objectID = pasted.first?.id
+            additionalObjects = Set(pasted.dropFirst().map(\.id))
+            pageCommands = false
         } else {
+            let copies = clipboard.copies(into: &updated)
             updated.slides.insert(contentsOf: copies, at: position)
             document.deck = updated
             search = ""
@@ -3738,11 +3928,16 @@ struct EditorView: View {
     }
 
     private func startRehearsal() {
+        let sourceID = documentIdentity
         previewPlayback.stop()
         if !presenter.start(deck: deck, at: 0, onRehearsalFinished: { chapters in
-            guard session.identity == documentIdentity else { return }
+            guard session.identity == sourceID else { return }
             rehearsedChapters = chapters
             rehearsalSheet = true
+        }, onInkFinished: { ink in
+            guard session.identity == sourceID else { return }
+            lastLectureInk = ink
+            if !rehearsalSheet { inkExportSheet = true }
         }) {
             linkedError = "课件中只有备用页。请先将至少一页设为正片。"
         }
@@ -3934,7 +4129,13 @@ struct EditorView: View {
 
     private func exportTeachingPDF(_ format: TeachingPDF.Format) {
         if format != .teacher {
-            classroomSheet = format == .studentTwo ? .studentTwo : .studentThree
+            switch format {
+            case .studentOne: classroomSheet = .studentOne
+            case .studentTwo: classroomSheet = .studentTwo
+            case .studentThree, .teacher: classroomSheet = .studentThree
+            case .studentFour: classroomSheet = .studentFour
+            case .studentSix: classroomSheet = .studentSix
+            }
             return
         }
         let panel = NSSavePanel()
@@ -4035,11 +4236,19 @@ struct EditorView: View {
             ClassroomCompatibilityView(deck: deck) { fonts, replacement, pages in
                 Task { @MainActor in await exportCompatibility(fonts: fonts, replacement: replacement, flattened: pages) }
             }
-        case .studentTwo, .studentThree:
-            let format: TeachingPDF.Format = tool == .studentTwo ? .studentTwo : .studentThree
-            StudentHandoutPreview(deck: deck, format: format) { data in
-                Task { @MainActor in await saveHandout(data, title: format.label) }
+        case .studentOne, .studentTwo, .studentThree, .studentFour, .studentSix:
+            let format: TeachingPDF.Format = switch tool {
+            case .studentOne: .studentOne
+            case .studentTwo: .studentTwo
+            case .studentFour: .studentFour
+            case .studentSix: .studentSix
+            default: .studentThree
             }
+            StudentHandoutPreview(deck: deck, format: format, save: { data in
+                Task { @MainActor in await saveHandout(data, title: format.label) }
+            }, exportDual: { chosenFormat, backups in
+                Task { @MainActor in exportDualHandoutPDFs(studentFormat: chosenFormat, includeBackups: backups) }
+            })
         case .benchmark: PerformanceBenchmarkView(deck: deck)
         case .toolbar: FormattingToolbarSettings()
         }
@@ -4060,8 +4269,324 @@ struct EditorView: View {
             guard session.identity == sourceID else { return }
             document.deck.classroomReview = review
             session.rememberPage(review.lastPage, for: sourceID)
+        }, onInkFinished: { ink in
+            guard session.identity == sourceID else { return }
+            lastLectureInk = ink
+            inkExportSheet = true
         }) {
             linkedError = show == nil ? "请先将至少一页设为正片。" : "所选放映方案里没有可放映的页面。"
+        }
+    }
+
+    private func stepObjectLayers(for ids: Set<UUID>, step: ObjectLayerStep) {
+        var updated = slide
+        guard updated.changeObjectLayers(ids, step: step) else { return }
+        session.breakTypingCoalescing()
+        document.deck.slides[index] = updated
+    }
+
+    private func removeSelectedObjects() {
+        let targets = selectedObjects
+        guard !targets.isEmpty else { return }
+        session.breakTypingCoalescing()
+        var updated = deck
+        guard updated.slides[index].removeObjects(targets) else { return }
+        clearObjectSelection()
+        document.deck = (try? updated.validated()) ?? updated
+    }
+
+    private func applyTablePreset(_ id: UUID, preset: SlideTable.TableStylePreset) {
+        guard let pos = slide.objects.firstIndex(where: { $0.id == id }),
+              var table = slide.objects[pos].table else { return }
+        table.applyStylePreset(preset)
+        if table != slide.objects[pos].table, table.isValid {
+            session.breakTypingCoalescing()
+            document.deck.slides[index].objects[pos].table = table
+        }
+    }
+
+    private func updateTableCellBorders(_ id: UUID, edge: SlideTable.CellBorderSelectionEdge) {
+        guard let pos = slide.objects.firstIndex(where: { $0.id == id }),
+              var table = slide.objects[pos].table else { return }
+        let active = Set(selectedTableCells.filter { cid in table.cells.contains { $0.id == cid } })
+        table.updateCellBorders(active, edge: edge)
+        if table != slide.objects[pos].table, table.isValid {
+            session.breakTypingCoalescing()
+            document.deck.slides[index].objects[pos].table = table
+        }
+    }
+
+    private func updateShapeAppearance(_ id: UUID, _ mutate: (inout SlideObject) -> Void) {
+        guard let pos = slide.objects.firstIndex(where: { $0.id == id }) else { return }
+        var updated = slide.objects[pos]
+        mutate(&updated)
+        if updated != slide.objects[pos] {
+            session.breakTypingCoalescing()
+            document.deck.slides[index].objects[pos] = updated
+        }
+    }
+
+    @ViewBuilder
+    private func shapeOutlineAndRadiusControls(_ object: SlideObject) -> some View {
+        let hasOutline = (object.outline?.width ?? 0) > 0
+        Toggle("形状边框", isOn: Binding(
+            get: { hasOutline },
+            set: { enabled in
+                updateShapeAppearance(object.id) { shape in
+                    if enabled {
+                        shape.outline = ImportedBorder(color: shape.hollow == true ? shape.color : Palette.ink, width: 1.8)
+                    } else if shape.hollow != true {
+                        shape.outline = nil
+                    }
+                }
+            }
+        ))
+        .disabled(object.hollow == true)
+
+        if let border = object.outline, border.width > 0 {
+            colorMenu(
+                "边框颜色",
+                selection: Binding(
+                    get: { border.color },
+                    set: { hex in
+                        updateShapeAppearance(object.id) { shape in
+                            shape.outline?.color = hex
+                            if shape.hollow == true { shape.color = hex }
+                        }
+                    }
+                ),
+                colors: [("墨黑", Palette.ink), ("靛蓝", Palette.indigo), ("砖红", "A34E42"),
+                         ("墨绿", "286B61"), ("灰蓝", "7A869A"), ("纯白", "FFFFFF")]
+            )
+            Picker("边框线型", selection: Binding(
+                get: { border.dash ?? .solid },
+                set: { dash in
+                    updateShapeAppearance(object.id) { shape in
+                        shape.outline?.dash = dash == .solid ? nil : dash
+                    }
+                }
+            )) {
+                ForEach([SlideConnector.Dash.solid, .dash, .dot, .dashDot, .lgDash], id: \.self) { dash in
+                    Text(dash.title).tag(dash)
+                }
+            }
+            Stepper(
+                "线宽 \(border.width.formatted(.number.precision(.fractionLength(0...1)))) 磅",
+                value: Binding(
+                    get: { border.width },
+                    set: { w in
+                        updateShapeAppearance(object.id) { shape in
+                            shape.outline?.width = min(40, max(0.5, w))
+                        }
+                    }
+                ),
+                in: 0.5...24,
+                step: 0.5
+            )
+            .monospacedDigit()
+        }
+
+        if object.presetShape == nil || object.presetShape == "rect" || object.presetShape == "roundRect" {
+            let currentRadius = object.cornerRadius ?? (object.presetShape == "roundRect" ? 1.0 / 6.0 : 0.0)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text("圆角").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int((currentRadius * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(
+                    value: Binding(
+                        get: { currentRadius },
+                        set: { val in
+                            updateShapeAppearance(object.id) { shape in
+                                if val <= 0.004 {
+                                    shape.cornerRadius = nil
+                                    if shape.presetShape == "roundRect" { shape.presetShape = nil }
+                                } else {
+                                    shape.presetShape = "roundRect"
+                                    shape.cornerRadius = min(0.5, max(0, val))
+                                }
+                            }
+                        }
+                    ),
+                    in: 0...0.5
+                )
+            }
+        }
+    }
+
+    private func extendFlowFromShape(_ sourceID: UUID, direction: SlideConnector.Attachment.Edge) {
+        session.breakTypingCoalescing()
+        var updated = slide
+        guard let newID = updated.extendFlowShape(from: sourceID, direction: direction, canvas: deck.pageCanvas) else { return }
+        document.deck.slides[index] = updated
+        chooseObject(newID, extend: false)
+    }
+
+    private func insertSymbolOrExpression(_ value: String, baseline: Double) {
+        guard !value.isEmpty else { return }
+        if let editID = editingID, let fmt = formattingObject {
+            var run = currentEffectiveStyle(in: fmt)
+            run.start = 0
+            run.length = value.utf16.count
+            run.baseline = baseline
+            let fragment = RichTextClipboardFragment(text: value, runs: [run], paragraphs: [])
+            let targetRange = activeTextRanges.first ?? (fmt.text.utf16.count..<fmt.text.utf16.count)
+            if let data = try? JSONEncoder().encode(fragment),
+               pasteRichTextFragment(data, into: editID, cellID: editingTableCellID, replacing: targetRange) {
+                if let caret = requestedCaretOffset {
+                    selectedTextRanges = [caret..<caret]
+                }
+                return
+            }
+        }
+        if selectedObjects.count == 1, let sel = selection, !slide.objects[sel].isLocked {
+            let targetObj = slide.objects[sel]
+            if targetObj.kind == .text || (targetObj.kind == .rectangle && !targetObj.canEditGraphic) {
+                var host = targetObj
+                if host.kind == .rectangle && host.hasShapeText != true {
+                    host.prepareShapeForTextEditing()
+                    document.deck.slides[index].objects[sel] = host
+                }
+                let fmt = host.kind == .rectangle ? host.asTextRenderObject : host
+                var run = fmt.baseTextStyle
+                run.start = 0
+                run.length = value.utf16.count
+                run.baseline = baseline
+                let fragment = RichTextClipboardFragment(text: value, runs: [run], paragraphs: [])
+                let end = fmt.text.utf16.count
+                if let data = try? JSONEncoder().encode(fragment),
+                   pasteRichTextFragment(data, into: host.id, cellID: nil, replacing: end..<end) {
+                    if host.kind == .rectangle {
+                        beginShapeTextEditing(host.id, clickPoint: nil)
+                    } else {
+                        beginTextEditing(host.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
+                    }
+                    return
+                }
+            }
+        }
+        var box = SlideCanvas.widescreen.fitting(SlideObject(text: value, fontSize: 32), into: deck.pageCanvas)
+        if baseline != 0 {
+            box.textRuns = [SlideTextRun(start: 0, length: value.utf16.count, size: 32, bold: false, color: Palette.ink, baseline: baseline)]
+        }
+        addObject(box)
+        beginTextEditing(box.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
+    }
+
+    private func exportAnnotatedLecturePDF(onlyAnnotated: Bool) {
+        guard !lastLectureInk.isEmpty else {
+            linkedError = "当前没有可导出的课堂板书记录。"
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = "\(session.name)-\(onlyAnnotated ? "课堂板书摘录" : "含课堂板书").pdf"
+        let backupOption = backupExportOption(for: panel)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let includeBackups = backupOption?.state == .on
+        let input = deck
+        let inkSnapshot = lastLectureInk
+        writeExport(at: url) {
+            try SlideDrawing.annotatedPDF(
+                input,
+                annotations: inkSnapshot,
+                onlyAnnotatedPages: onlyAnnotated,
+                includeBackups: includeBackups,
+                to: url
+            )
+            return nil
+        }
+    }
+
+    private func exportDualHandoutPDFs(studentFormat: TeachingPDF.Format, includeBackups: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "一键双出到此处"
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let snapshot = deck
+        let baseName = session.name
+        Task { @MainActor in
+            do {
+                let pair = try await Task.detached(priority: .userInitiated) {
+                    try TeachingPDF.writeDualHandouts(
+                        snapshot,
+                        studentFormat: studentFormat,
+                        includeBackups: includeBackups,
+                        in: folder,
+                        baseName: baseName
+                    )
+                }.value
+                exportReceipt = .init(
+                    url: pair.student,
+                    report: [
+                        "已同时生成学生版（自动剔除答案页与教师批注）与教师讲稿版 PDF：",
+                        pair.student.lastPathComponent,
+                        pair.teacher.lastPathComponent
+                    ]
+                )
+            } catch {
+                exportReceipt = .init(url: folder, success: false, report: [error.localizedDescription])
+            }
+        }
+    }
+
+    private func exportCurrentSlidePNG() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = String(format: "%@-%03d.png", session.name, index + 1)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let targetSlide = slide
+        let images = deck.images
+        let canvas = deck.pageCanvas
+        writeExport(at: url) {
+            let png = try PictureExport.renderSlidePNG(targetSlide, images: images, canvas: canvas, scale: 2.0)
+            try png.write(to: url, options: .atomic)
+            return nil
+        }
+    }
+
+    private func exportDeckPNGFolder(slideIDs: Set<UUID>?, withInk: Bool = false) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "导出高清 PNG 文件夹"
+        let backupCheckbox: NSButton? = (slideIDs == nil && deck.slides.contains(where: \.isBackup))
+            ? NSButton(checkboxWithTitle: "包含备用页", target: nil, action: nil)
+            : nil
+        if let backupCheckbox {
+            backupCheckbox.state = .off
+            backupCheckbox.setFrameSize(backupCheckbox.fittingSize)
+            panel.accessoryView = backupCheckbox
+        }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let includeBackups = backupCheckbox?.state == .on
+        let snapshot = deck
+        let baseName = session.name
+        let ink = withInk ? lastLectureInk : [:]
+        Task { @MainActor in
+            do {
+                let outDir = try await Task.detached(priority: .userInitiated) {
+                    try PictureExport.exportDeckPNGs(
+                        snapshot,
+                        slideIDs: slideIDs,
+                        includeBackups: includeBackups,
+                        annotations: ink,
+                        scale: 2.0,
+                        in: folder,
+                        baseName: baseName
+                    )
+                }.value
+                exportReceipt = .init(url: outDir)
+            } catch {
+                exportReceipt = .init(url: folder, success: false, report: [error.localizedDescription])
+            }
         }
     }
 

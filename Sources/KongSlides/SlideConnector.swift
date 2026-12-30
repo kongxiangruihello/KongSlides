@@ -48,9 +48,75 @@ struct SlideConnector: Codable, Equatable {
         }
     }
 
+    enum Routing: String, Codable, CaseIterable {
+        case straight
+        case elbow
+        case curved
+
+        var title: String {
+            switch self {
+            case .straight: return "直线"
+            case .elbow: return "正交折线"
+            case .curved: return "平滑曲线"
+            }
+        }
+
+        var powerPointPreset: String {
+            switch self {
+            case .straight: return "straightConnector1"
+            case .elbow: return "bentConnector3"
+            case .curved: return "curvedConnector3"
+            }
+        }
+
+        static func fromPowerPointPreset(_ preset: String?) -> Self? {
+            switch preset ?? "straightConnector1" {
+            case "line", "lineInv", "straightConnector1":
+                return .straight
+            case "bentConnector2", "bentConnector3", "bentConnector4", "bentConnector5":
+                return .elbow
+            case "curvedConnector2", "curvedConnector3", "curvedConnector4", "curvedConnector5":
+                return .curved
+            default:
+                return nil
+            }
+        }
+    }
+
     struct Attachment: Codable, Equatable {
         enum Edge: Int, Codable, CaseIterable {
             case top = 0, left, bottom, right
+
+            var opposite: Self {
+                switch self {
+                case .top: return .bottom
+                case .bottom: return .top
+                case .left: return .right
+                case .right: return .left
+                }
+            }
+
+            var isHorizontal: Bool {
+                self == .left || self == .right
+            }
+
+            var outwardVector: CGPoint {
+                switch self {
+                case .top: return CGPoint(x: 0, y: -1)
+                case .bottom: return CGPoint(x: 0, y: 1)
+                case .left: return CGPoint(x: -1, y: 0)
+                case .right: return CGPoint(x: 1, y: 0)
+                }
+            }
+
+            var directionTitle: String {
+                switch self {
+                case .top: return "上方"
+                case .left: return "左侧"
+                case .bottom: return "下方"
+                case .right: return "右侧"
+                }
+            }
 
             func point(in rect: CGRect, angle: Double = 0) -> CGPoint {
                 let raw: CGPoint = switch self {
@@ -150,6 +216,12 @@ struct SlideConnector: Codable, Equatable {
     var startArrow: Arrow = .none
     var endArrow: Arrow = .none
     var dash: Dash = .solid
+    var route: Routing? = nil
+
+    var routing: Routing {
+        get { route ?? .straight }
+        set { route = newValue == .straight ? nil : newValue }
+    }
 
     var isValid: Bool {
         (0.25...96).contains(weight) &&
@@ -160,6 +232,58 @@ struct SlideConnector: Codable, Equatable {
     func endpoints(in rect: CGRect) -> (start: CGPoint, end: CGPoint) {
         (CGPoint(x: rect.minX + startX * rect.width, y: rect.minY + startY * rect.height),
          CGPoint(x: rect.minX + endX * rect.width, y: rect.minY + endY * rect.height))
+    }
+
+    func elbowPoints(in rect: CGRect) -> [CGPoint] {
+        let (start, end) = endpoints(in: rect)
+        let raw: [CGPoint]
+        if let se = startAttachment?.edge, let ee = endAttachment?.edge, se.isHorizontal != ee.isHorizontal {
+            let corner = se.isHorizontal ? CGPoint(x: end.x, y: start.y) : CGPoint(x: start.x, y: end.y)
+            raw = [start, corner, end]
+        } else {
+            let preferHorizontal = startAttachment?.edge.isHorizontal ?? (abs(end.x - start.x) >= abs(end.y - start.y))
+            if preferHorizontal {
+                let midX = (start.x + end.x) / 2
+                raw = [start, CGPoint(x: midX, y: start.y), CGPoint(x: midX, y: end.y), end]
+            } else {
+                let midY = (start.y + end.y) / 2
+                raw = [start, CGPoint(x: start.x, y: midY), CGPoint(x: end.x, y: midY), end]
+            }
+        }
+        var deduped: [CGPoint] = []
+        for pt in raw {
+            if let last = deduped.last, hypot(pt.x - last.x, pt.y - last.y) < 0.25 {
+                continue
+            }
+            deduped.append(pt)
+        }
+        if deduped.count < 2 { return [start, end] }
+        deduped[0] = start
+        deduped[deduped.count - 1] = end
+        return deduped
+    }
+
+    func curveControls(in rect: CGRect) -> (start: CGPoint, control1: CGPoint, control2: CGPoint, end: CGPoint) {
+        let (start, end) = endpoints(in: rect)
+        let dist = CGFloat(hypot(end.x - start.x, end.y - start.y))
+        let span = max(20, dist * 0.42)
+        let preferHorizontal = abs(end.x - start.x) >= abs(end.y - start.y)
+        let dir1 = startAttachment?.edge.outwardVector ?? (
+            preferHorizontal
+                ? CGPoint(x: end.x >= start.x ? 1 : -1, y: 0)
+                : CGPoint(x: 0, y: end.y >= start.y ? 1 : -1)
+        )
+        let dir2 = endAttachment?.edge.outwardVector ?? (
+            preferHorizontal
+                ? CGPoint(x: start.x >= end.x ? 1 : -1, y: 0)
+                : CGPoint(x: 0, y: start.y >= end.y ? 1 : -1)
+        )
+        return (
+            start: start,
+            control1: CGPoint(x: start.x + dir1.x * span, y: start.y + dir1.y * span),
+            control2: CGPoint(x: end.x + dir2.x * span, y: end.y + dir2.y * span),
+            end: end
+        )
     }
 
     static func object(from start: CGPoint, to end: CGPoint, style: Self = .init(), color: String = Palette.ink) -> SlideObject? {
@@ -215,5 +339,73 @@ extension Slide {
                 objects[index].connector = line
             }
         }
+    }
+
+    @discardableResult
+    mutating func extendFlowShape(
+        from sourceID: UUID,
+        direction: SlideConnector.Attachment.Edge,
+        gap: Double = 84,
+        canvas: SlideCanvas = .widescreen
+    ) -> UUID? {
+        guard let source = objects.first(where: { $0.id == sourceID && $0.kind == .rectangle && !$0.isLocked }) else {
+            return nil
+        }
+        var target = source
+        target.id = UUID()
+        target.groupID = nil
+        target.nestedGroups = nil
+        target.sourceShapeID = nil
+        target.sourceGroups = nil
+        target.objectName = nil
+        switch direction {
+        case .right:
+            target.x = source.x + source.width + gap
+            target.y = source.y
+        case .left:
+            target.x = source.x - source.width - gap
+            target.y = source.y
+        case .bottom:
+            target.x = source.x
+            target.y = source.y + source.height + gap
+        case .top:
+            target.x = source.x
+            target.y = source.y - source.height - gap
+        }
+        let maxX = max(16.0, Double(canvas.width) - target.width - 16.0)
+        let maxY = max(16.0, Double(canvas.height) - target.height - 16.0)
+        target.x = min(maxX, max(16.0, target.x))
+        target.y = min(maxY, max(16.0, target.y))
+        if abs(target.x - source.x) < 4 && abs(target.y - source.y) < 4 {
+            target.x = min(maxX, source.x + 32)
+            target.y = min(maxY, source.y + 32)
+        }
+        if target.hasShapeText == true {
+            target.text = "下一节点"
+            target.textRuns = nil
+        }
+
+        let startPt = direction.point(in: source.frame, angle: source.pictureAppearance?.angle ?? 0)
+        let endEdge = direction.opposite
+        var endPt = endEdge.point(in: target.frame, angle: target.pictureAppearance?.angle ?? 0)
+        if startPt == endPt {
+            endPt.x += 12
+        }
+        let lineColor = source.outline?.color ?? (source.hollow == true ? source.color : Palette.ink)
+        let connectorStyle = SlideConnector(
+            startAttachment: .init(objectID: source.id, edge: direction),
+            endAttachment: .init(objectID: target.id, edge: endEdge),
+            weight: 2.2,
+            startArrow: .none,
+            endArrow: .triangle,
+            dash: .solid,
+            route: .elbow
+        )
+        objects.append(target)
+        if let connectorObject = SlideConnector.object(from: startPt, to: endPt, style: connectorStyle, color: lineColor) {
+            objects.append(connectorObject)
+        }
+        resolveConnectorAttachments()
+        return target.id
     }
 }

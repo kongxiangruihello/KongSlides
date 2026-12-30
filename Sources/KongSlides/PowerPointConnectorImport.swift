@@ -13,7 +13,7 @@ struct ImportedConnector {
               let x = transform.child("off")?.number("x"), let y = transform.child("off")?.number("y"),
               let width = transform.child("ext")?.number("cx"), let height = transform.child("ext")?.number("cy"),
               width >= 0, height >= 0, width > 0 || height > 0,
-              ["line", "lineInv", "straightConnector1"].contains(properties.child("prstGeom")?.value("prst") ?? "straightConnector1"),
+              let routing = SlideConnector.Routing.fromPowerPointPreset(properties.child("prstGeom")?.value("prst") ?? "straightConnector1"),
               properties.child("custGeom") == nil,
               properties.child("ln")?.child("noFill") == nil else { return nil }
 
@@ -42,7 +42,8 @@ struct ImportedConnector {
         }
         let dash = line?.child("prstDash")?.value("val") ?? themeLine?.child("prstDash")?.value("val") ?? "solid"
         let style = SlideConnector(weight: min(96, max(0.25, weight)), startArrow: arrow("headEnd"),
-                                   endArrow: arrow("tailEnd"), dash: SlideConnector.Dash(rawValue: dash) ?? .solid)
+                                   endArrow: arrow("tailEnd"), dash: SlideConnector.Dash(rawValue: dash) ?? .solid,
+                                   route: routing == .straight ? nil : routing)
         guard let object = SlideConnector.object(from: start, to: end, style: style, color: color) else { return nil }
         self.object = object
 

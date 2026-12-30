@@ -576,6 +576,18 @@ extension PowerPoint {
                    let color = ref.elementChildren.first { fill = context.resolvedColor(color) }
                 let line = properties?.child("ln")
                 let stroke = line.flatMap { context.color($0) }
+                let strokeDash = line?.child("prstDash")?.value("val")
+                    .flatMap(SlideConnector.Dash.init(rawValue:))
+                    .flatMap { $0 == .solid ? nil : $0 }
+                let parsedCornerRadius: Double? = {
+                    guard preset == "roundRect",
+                          let gd = properties?.child("prstGeom")?.child("avLst")?.children(named: "gd").first(where: { $0.value("name") == "adj" }),
+                          let fmla = gd.value("fmla")?.trimmingCharacters(in: .whitespaces),
+                          fmla.hasPrefix("val ") else { return nil }
+                    let rawText = fmla.dropFirst(4).trimmingCharacters(in: .whitespaces)
+                    guard let raw = Double(rawText), raw.isFinite else { return nil }
+                    return min(0.5, max(0, raw / 100_000))
+                }()
                 guard !text.isEmpty || fill != nil || stroke != nil else {
                     if element.placeholder == nil { note(.unsupported, "「\(label)」的形状或效果未转换。") }
                     continue
@@ -594,7 +606,14 @@ extension PowerPoint {
                 if (fill != nil || stroke != nil) && !combineShapeText {
                     var background = object
                     if let preset, preset != "rect", OfficeDrawing.shapes.contains(preset) { background.presetShape = preset }
-                    if let stroke { background.outline = ImportedBorder(color: stroke, width: min(100, max(0, (line?.number("w") ?? 12700) * factor))) }
+                    background.cornerRadius = parsedCornerRadius
+                    if let stroke {
+                        background.outline = ImportedBorder(
+                            color: stroke,
+                            width: min(100, max(0, (line?.number("w") ?? 12700) * factor)),
+                            dash: strokeDash
+                        )
+                    }
                     if fill == nil { background.hollow = true }
                     if !text.isEmpty { background.id = UUID() }
                     background.kind = .rectangle
@@ -643,7 +662,14 @@ extension PowerPoint {
                         var combined = object
                         combined.kind = .rectangle
                         if let preset, preset != "rect", OfficeDrawing.shapes.contains(preset) { combined.presetShape = preset }
-                        if let stroke { combined.outline = ImportedBorder(color: stroke, width: min(100, max(0, (line?.number("w") ?? 12700) * factor))) }
+                        combined.cornerRadius = parsedCornerRadius
+                        if let stroke {
+                            combined.outline = ImportedBorder(
+                                color: stroke,
+                                width: min(100, max(0, (line?.number("w") ?? 12700) * factor)),
+                                dash: strokeDash
+                            )
+                        }
                         if fill == nil { combined.hollow = true }
                         combined.color = fill ?? "FFFFFF"
                         combined.syncFromTextRenderObject(textRender)

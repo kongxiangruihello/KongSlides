@@ -35,6 +35,9 @@ struct EditorFormattingToolbar: View {
     let paint: () -> Void
     var insertShape: ((String, Int) -> Void)? = nil
     var insertConnector: ((SlideConnector.Arrow, SlideConnector.Arrow) -> Void)? = nil
+    var insertRoutedConnector: ((SlideConnector.Arrow, SlideConnector.Arrow, SlideConnector.Routing) -> Void)? = nil
+    var openCodeComposer: (() -> Void)? = nil
+    var insertAcademicSymbol: ((String, Double) -> Void)? = nil
     @AppStorage("formatToolbarOrder") private var storedOrder = ""
     @AppStorage("formatToolbarOverflow") private var storedOverflow = ""
     @State private var fontFamilies: [String] = []
@@ -42,6 +45,7 @@ struct EditorFormattingToolbar: View {
     @State private var paragraphTarget: ParagraphTarget?
     @State private var sizeInput = ""
     @State private var showShapePicker = false
+    @State private var showSymbolPopover = false
 
     private let sizes: [Double] = [8, 9, 10, 11, 12, 13.5, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
     private var textRanges: [Range<Int>] { ranges.filter { !$0.isEmpty } }
@@ -184,8 +188,45 @@ struct EditorFormattingToolbar: View {
                             }, insertConnector: { start, end in
                                 showShapePicker = false
                                 insertConnector?(start, end)
+                            }, insertRoutedConnector: insertRoutedConnector.map { callback in
+                                { start, end, routing in
+                                    showShapePicker = false
+                                    callback(start, end, routing)
+                                }
                             })
                         }
+                }
+                if let openCodeComposer {
+                    Button(action: openCodeComposer) {
+                        Label("代码", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .buttonStyle(.bordered)
+                    .help("插入语法高亮代码块")
+                    .accessibilityIdentifier("insert-code-block")
+                }
+                if let insertAcademicSymbol {
+                    Button { showSymbolPopover.toggle() } label: {
+                        Label("符号", systemImage: "function")
+                    }
+                    .buttonStyle(.bordered)
+                    .help("插入希腊字母、数学符号与上下标")
+                    .accessibilityIdentifier("insert-academic-symbol")
+                    .popover(isPresented: $showSymbolPopover, arrowEdge: .bottom) {
+                        AcademicSymbolPopover(
+                            insertSymbol: { symbol, baseline in
+                                insertAcademicSymbol(symbol, baseline)
+                            },
+                            toggleSuperscript: {
+                                let value = isActive { $0.baseline > 0 } ? 0 : 0.3
+                                format { $0.baseline = value }
+                            },
+                            toggleSubscript: {
+                                let value = isActive { $0.baseline < 0 } ? 0 : -0.25
+                                format { $0.baseline = value }
+                            },
+                            canToggleBaseline: object != nil
+                        )
+                    }
                 }
             }
         } else {
@@ -497,7 +538,7 @@ struct EditorFormattingToolbar: View {
 }
 
 struct CanvasMiniToolbar: View {
-    static let defaultSize = CGSize(width: 348, height: 34)
+    static let defaultSize = CGSize(width: 396, height: 34)
 
     static func placement(
         for selectionRect: CGRect,
@@ -579,6 +620,14 @@ struct CanvasMiniToolbar: View {
             miniButton("删除线", icon: "strikethrough", active: styles.allSatisfy { $0.characterStyle?.strikethrough == true }) {
                 let next = !styles.allSatisfy { $0.characterStyle?.strikethrough == true }
                 changeCharacter { $0.strikethrough = next }
+            }
+            miniButton("上标", icon: "textformat.superscript", active: styles.allSatisfy { $0.baseline > 0 }) {
+                let next = styles.allSatisfy { $0.baseline > 0 } ? 0.0 : 0.3
+                formatCharacters { $0.baseline = next }
+            }
+            miniButton("下标", icon: "textformat.subscript", active: styles.allSatisfy { $0.baseline < 0 }) {
+                let next = styles.allSatisfy { $0.baseline < 0 } ? 0.0 : -0.25
+                formatCharacters { $0.baseline = next }
             }
 
             divider

@@ -2,20 +2,47 @@ import AppKit
 import CoreText
 
 enum TeachingPDF {
-    enum Format {
+    enum Format: Equatable, CaseIterable {
         case teacher
+        case studentOne
         case studentTwo
         case studentThree
+        case studentFour
+        case studentSix
+
+        static let studentFormats: [Self] = [.studentOne, .studentTwo, .studentThree, .studentFour, .studentSix]
 
         var label: String {
             switch self {
             case .teacher: "教师讲稿"
+            case .studentOne: "学生配布稿-每页1张"
             case .studentTwo: "学生配布稿-每页2张"
             case .studentThree: "学生配布稿-每页3张"
+            case .studentFour: "学生配布稿-每页4张"
+            case .studentSix: "学生配布稿-每页6张"
             }
         }
 
-        var slidesPerPage: Int { self == .studentTwo ? 2 : 3 }
+        var shortTitle: String {
+            switch self {
+            case .teacher: "教师讲稿"
+            case .studentOne: "每页 1 张"
+            case .studentTwo: "每页 2 张"
+            case .studentThree: "每页 3 张"
+            case .studentFour: "每页 4 张"
+            case .studentSix: "每页 6 张"
+            }
+        }
+
+        var slidesPerPage: Int {
+            switch self {
+            case .teacher, .studentOne: return 1
+            case .studentTwo: return 2
+            case .studentThree: return 3
+            case .studentFour: return 4
+            case .studentSix: return 6
+            }
+        }
     }
 
     private static let paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
@@ -42,8 +69,16 @@ enum TeachingPDF {
 
         do {
             switch format {
-            case .teacher: try teacher(deck, in: context)
-            case .studentTwo, .studentThree: student(pages, images: deck.images, canvas: deck.pageCanvas, perPage: format.slidesPerPage, in: context)
+            case .teacher:
+                try teacher(deck, in: context)
+            case .studentOne:
+                studentSingle(pages, images: deck.images, canvas: deck.pageCanvas, in: context)
+            case .studentTwo, .studentThree:
+                student(pages, images: deck.images, canvas: deck.pageCanvas, perPage: format.slidesPerPage, in: context)
+            case .studentFour:
+                studentGrid(pages, images: deck.images, canvas: deck.pageCanvas, rows: 2, columns: 2, in: context)
+            case .studentSix:
+                studentGrid(pages, images: deck.images, canvas: deck.pageCanvas, rows: 3, columns: 2, in: context)
             }
         } catch {
             context.closePDF()
@@ -51,6 +86,25 @@ enum TeachingPDF {
         }
         context.closePDF()
         try (output as Data).write(to: url, options: .atomic)
+    }
+
+    static func writeDualHandouts(
+        _ deck: Deck,
+        studentFormat: Format = .studentThree,
+        includeBackups: Bool = false,
+        in folder: URL,
+        baseName: String
+    ) throws -> (student: URL, teacher: URL) {
+        let disallowed = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:"))
+        let clean = String(baseName.components(separatedBy: disallowed).joined(separator: "-").prefix(48))
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let stem = clean.isEmpty ? "课件" : clean
+        let resolvedStudent = studentFormat == .teacher ? .studentThree : studentFormat
+        let studentURL = folder.appendingPathComponent("\(stem)-学生版讲义.pdf")
+        let teacherURL = folder.appendingPathComponent("\(stem)-教师讲稿版.pdf")
+        try write(deck, format: resolvedStudent, includeBackups: includeBackups, includeTeacherContent: false, to: studentURL)
+        try write(deck, format: .teacher, includeBackups: true, includeTeacherContent: true, to: teacherURL)
+        return (studentURL, teacherURL)
     }
 
     static func chapterPackage(_ deck: Deck, title: String, in folder: URL, includeEditable: Bool = false) throws -> URL {
@@ -177,6 +231,78 @@ enum TeachingPDF {
                 let separator = top - rowHeight + 10
                 line(from: CGPoint(x: margin, y: separator),
                      to: CGPoint(x: paper.width - margin, y: separator), in: context)
+            }
+            context.endPDFPage()
+        }
+    }
+
+    private static func studentSingle(_ pages: [(offset: Int, element: Slide)], images: [UUID: Data],
+                                      canvas: SlideCanvas, in context: CGContext) {
+        let contentWidth = paper.width - 2 * margin
+        for (pageIdx, page) in pages.enumerated() {
+            context.beginPDFPage(nil)
+            heading("学生配布稿", detail: "幻灯片 \(page.offset + 1) · \(page.element.title)", page: pageIdx + 1, in: context)
+            let thumbBounds = CGRect(x: margin, y: 454, width: contentWidth, height: 290)
+            thumbnail(page.element, images: images, in: thumbBounds, canvas: canvas, context: context)
+            var notesTop = 428.0
+            let citation = page.element.citation?.handoutText ?? ""
+            if !citation.isEmpty {
+                label("史料与出处", at: CGPoint(x: margin, y: notesTop), fontSize: 11, bold: true, in: context)
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 3
+                let formatted = NSAttributedString(string: citation, attributes: [
+                    .font: NSFont.systemFont(ofSize: 10), .foregroundColor: bodyColor, .paragraphStyle: style
+                ])
+                let area = CGRect(x: margin, y: notesTop - 76, width: contentWidth, height: 68)
+                let framesetter = CTFramesetterCreateWithAttributedString(formatted as CFAttributedString)
+                let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0),
+                                                     CGPath(rect: area, transform: nil), nil)
+                drawNotes(frame, inside: area, in: context)
+                notesTop -= 92
+            }
+            label("课堂笔记", at: CGPoint(x: margin, y: notesTop), fontSize: 11, bold: true, in: context)
+            var y = notesTop - 24
+            while y >= 62 {
+                line(from: CGPoint(x: margin, y: y), to: CGPoint(x: paper.width - margin, y: y), in: context)
+                y -= 24
+            }
+            context.endPDFPage()
+        }
+    }
+
+    private static func studentGrid(_ pages: [(offset: Int, element: Slide)], images: [UUID: Data],
+                                    canvas: SlideCanvas, rows: Int, columns: Int, in context: CGContext) {
+        let perPage = max(1, rows * columns)
+        let colGap = 18.0
+        let rowGap = 14.0
+        let usableWidth = paper.width - 2 * margin
+        let usableHeight = 696.0
+        let cellWidth = (usableWidth - Double(columns - 1) * colGap) / Double(columns)
+        let cellHeight = (usableHeight - Double(rows - 1) * rowGap) / Double(rows)
+        let noteLines = rows == 2 ? 3 : 2
+
+        for first in stride(from: 0, to: pages.count, by: perPage) {
+            let chunk = Array(pages[first..<min(first + perPage, pages.count)])
+            let labels = chunk.map { String($0.offset + 1) }.joined(separator: "、")
+            context.beginPDFPage(nil)
+            heading("学生配布稿", detail: "幻灯片 \(labels)", page: first / perPage + 1, in: context)
+            for (slot, page) in chunk.enumerated() {
+                let row = slot / columns
+                let col = slot % columns
+                let x = margin + Double(col) * (cellWidth + colGap)
+                let top = 750 - Double(row) * (cellHeight + rowGap)
+                label("幻灯片 \(page.offset + 1) · \(String(page.element.title.prefix(16)))",
+                      at: CGPoint(x: x, y: top - 13), fontSize: 9.5, bold: true, in: context)
+                let notesReserve = Double(noteLines) * 18.0 + 10.0
+                let thumbHeight = max(64, cellHeight - 22 - notesReserve)
+                let thumbRect = CGRect(x: x, y: top - 20 - thumbHeight, width: cellWidth, height: thumbHeight)
+                thumbnail(page.element, images: images, in: thumbRect, canvas: canvas, context: context)
+                for lineIdx in 1...noteLines {
+                    let y = thumbRect.minY - Double(lineIdx) * 17.0
+                    if y >= 52 {
+                        line(from: CGPoint(x: x, y: y), to: CGPoint(x: x + cellWidth, y: y), in: context)
+                    }
+                }
             }
             context.endPDFPage()
         }

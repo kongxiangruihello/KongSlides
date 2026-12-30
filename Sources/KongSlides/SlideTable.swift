@@ -324,4 +324,156 @@ extension SlideTable {
     private mutating func sortCells() {
         cells.sort { ($0.row, $0.column) < ($1.row, $1.column) }
     }
+
+    enum TableStylePreset: String, CaseIterable, Identifiable {
+        case threeLine
+        case zebra
+        case grid
+        case borderless
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .threeLine: return "学术三线表"
+            case .zebra: return "学术斑马纹表"
+            case .grid: return "标准网格表"
+            case .borderless: return "无框线表"
+            }
+        }
+    }
+
+    enum CellBorderSelectionEdge: String, CaseIterable, Identifiable {
+        case all
+        case outer
+        case top
+        case bottom
+        case left
+        case right
+        case none
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .all: return "全框线"
+            case .outer: return "外框线"
+            case .top: return "上框线"
+            case .bottom: return "下框线"
+            case .left: return "左框线"
+            case .right: return "右框线"
+            case .none: return "无框线"
+            }
+        }
+    }
+
+    mutating func applyStylePreset(_ preset: TableStylePreset) {
+        let totalRows = rows.count
+        let none = ImportedBorder(color: "D2DAE6", width: 0)
+        for index in cells.indices {
+            let r = cells[index].row
+            let endRow = r + cells[index].rowSpan
+            switch preset {
+            case .threeLine:
+                cells[index].fill = nil
+                if r == 0 { cells[index].bold = true }
+                let topBorder = r == 0 ? ImportedBorder(color: Palette.ink, width: 1.6) : none
+                let bottomBorder: ImportedBorder
+                if endRow == totalRows {
+                    bottomBorder = ImportedBorder(color: Palette.ink, width: 1.6)
+                } else if totalRows > 1 && endRow == 1 {
+                    bottomBorder = ImportedBorder(color: Palette.ink, width: 0.9)
+                } else {
+                    bottomBorder = none
+                }
+                cells[index].borders = [
+                    "lnL": none,
+                    "lnR": none,
+                    "lnT": topBorder,
+                    "lnB": bottomBorder
+                ]
+            case .zebra:
+                if r == 0 {
+                    cells[index].fill = "E8ECF5"
+                    cells[index].bold = true
+                } else {
+                    cells[index].fill = r.isMultiple(of: 2) ? "F5F7FB" : "FFFFFF"
+                }
+                let topBorder = r == 0 ? ImportedBorder(color: Palette.ink, width: 1.2) : none
+                let bottomBorder: ImportedBorder
+                if endRow == totalRows {
+                    bottomBorder = ImportedBorder(color: Palette.ink, width: 1.2)
+                } else if totalRows > 1 && endRow == 1 {
+                    bottomBorder = ImportedBorder(color: Palette.ink, width: 0.9)
+                } else {
+                    bottomBorder = ImportedBorder(color: "D2DAE6", width: 0.5)
+                }
+                cells[index].borders = [
+                    "lnL": none,
+                    "lnR": none,
+                    "lnT": topBorder,
+                    "lnB": bottomBorder
+                ]
+            case .grid:
+                cells[index].fill = r == 0 ? "EEF2F8" : nil
+                if r == 0 { cells[index].bold = true }
+                cells[index].borders = nil
+            case .borderless:
+                cells[index].fill = nil
+                cells[index].borders = [
+                    "lnL": none,
+                    "lnR": none,
+                    "lnT": none,
+                    "lnB": none
+                ]
+            }
+        }
+    }
+
+    mutating func updateCellBorders(_ ids: Set<String>, edge: CellBorderSelectionEdge,
+                                    color: String = Palette.ink, width: Double = 1.0) {
+        let targets = ids.isEmpty ? Set(cells.map(\.id)) : ids
+        let selected = cells.filter { targets.contains($0.id) }
+        guard !selected.isEmpty,
+              let minRow = selected.map(\.row).min(),
+              let maxRow = selected.map({ $0.row + $0.rowSpan }).max(),
+              let minCol = selected.map(\.column).min(),
+              let maxCol = selected.map({ $0.column + $0.columnSpan }).max() else { return }
+        let active = ImportedBorder(color: color, width: max(0.25, min(100, width)))
+        let clear = ImportedBorder(color: color, width: 0)
+        let fallback = ImportedBorder(color: "D2DAE6", width: 0.6)
+        for index in cells.indices where targets.contains(cells[index].id) {
+            var map = cells[index].borders ?? [:]
+            for key in ["lnL", "lnR", "lnT", "lnB"] where map[key] == nil {
+                map[key] = fallback
+            }
+            let cell = cells[index]
+            switch edge {
+            case .all:
+                map["lnL"] = active
+                map["lnR"] = active
+                map["lnT"] = active
+                map["lnB"] = active
+            case .none:
+                map["lnL"] = clear
+                map["lnR"] = clear
+                map["lnT"] = clear
+                map["lnB"] = clear
+            case .outer:
+                map["lnT"] = cell.row == minRow ? active : clear
+                map["lnB"] = (cell.row + cell.rowSpan) == maxRow ? active : clear
+                map["lnL"] = cell.column == minCol ? active : clear
+                map["lnR"] = (cell.column + cell.columnSpan) == maxCol ? active : clear
+            case .top:
+                if cell.row == minRow { map["lnT"] = active }
+            case .bottom:
+                if (cell.row + cell.rowSpan) == maxRow { map["lnB"] = active }
+            case .left:
+                if cell.column == minCol { map["lnL"] = active }
+            case .right:
+                if (cell.column + cell.columnSpan) == maxCol { map["lnR"] = active }
+            }
+            cells[index].borders = map
+        }
+    }
 }

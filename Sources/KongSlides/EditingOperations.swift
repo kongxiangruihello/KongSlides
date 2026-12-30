@@ -209,6 +209,64 @@ extension Slide {
         }
         resolveConnectorAttachments()
     }
+
+    func selectableObjectIDs(excluding hidden: Set<UUID> = []) -> [UUID] {
+        objects.filter { !$0.isLocked && !hidden.contains($0.id) }.map(\.id)
+    }
+
+    @discardableResult
+    mutating func removeObjects(_ ids: Set<UUID>) -> Bool {
+        let removable = Set(objects.filter { ids.contains($0.id) && !$0.isLocked }.map(\.id))
+        guard !removable.isEmpty else { return false }
+        objects.removeAll { removable.contains($0.id) }
+        resolveConnectorAttachments()
+        return true
+    }
+
+    @discardableResult
+    mutating func changeObjectLayers(_ ids: Set<UUID>, step: ObjectLayerStep) -> Bool {
+        let moving = Set(objects.filter { ids.contains($0.id) && !$0.isLocked }.map(\.id))
+        guard !moving.isEmpty else { return false }
+        let before = objects
+        switch step {
+        case .toFront:
+            let selected = objects.filter { moving.contains($0.id) }
+            objects.removeAll { moving.contains($0.id) }
+            objects.append(contentsOf: selected)
+        case .toBack:
+            let selected = objects.filter { moving.contains($0.id) }
+            objects.removeAll { moving.contains($0.id) }
+            objects.insert(contentsOf: selected, at: 0)
+        case .forward:
+            let indices = objects.indices.filter { moving.contains(objects[$0].id) }
+            for idx in indices.reversed() {
+                if idx + 1 < objects.count && !moving.contains(objects[idx + 1].id) {
+                    objects.swapAt(idx, idx + 1)
+                }
+            }
+        case .backward:
+            let indices = objects.indices.filter { moving.contains(objects[$0].id) }
+            for idx in indices {
+                if idx - 1 >= 0 && !moving.contains(objects[idx - 1].id) {
+                    objects.swapAt(idx, idx - 1)
+                }
+            }
+        }
+        return objects != before
+    }
+}
+
+enum ObjectLayerStep: CaseIterable {
+    case toFront, forward, backward, toBack
+
+    var title: String {
+        switch self {
+        case .toFront: "置于顶层"
+        case .forward: "上移一层"
+        case .backward: "下移一层"
+        case .toBack: "置于底层"
+        }
+    }
 }
 
 struct SlideClipboard: Codable {
@@ -227,6 +285,19 @@ struct SlideClipboard: Codable {
         guard !slides.isEmpty, slides.count <= 500 else { throw CocoaError(.fileReadCorruptFile) }
         let value = try Deck(slides: slides, images: images, canvas: canvas).validated()
         return Self(slides: value.slides, images: value.images, canvas: canvas)
+    }
+
+    func pastedObjects(into deck: inout Deck, offset: CGSize = CGSize(width: 16, height: 16)) -> [SlideObject] {
+        let copiedSlides = copies(into: &deck)
+        guard copiedSlides.count == 1, var tempSlide = copiedSlides.first, !tempSlide.objects.isEmpty else { return [] }
+        let dx = Double(offset.width)
+        let dy = Double(offset.height)
+        for idx in tempSlide.objects.indices {
+            tempSlide.objects[idx].x = min(10_000, max(-10_000, tempSlide.objects[idx].x + dx))
+            tempSlide.objects[idx].y = min(10_000, max(-10_000, tempSlide.objects[idx].y + dy))
+        }
+        tempSlide.resolveConnectorAttachments()
+        return tempSlide.objects
     }
 
     func copies(into deck: inout Deck, preservingImportReport: Bool = false) -> [Slide] {

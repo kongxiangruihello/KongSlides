@@ -79,7 +79,9 @@ enum ClassroomExport {
                         }
                     }
                     if a.pictureCrop != b.pictureCrop || a.pictureAppearance != b.pictureAppearance ||
-                        a.presetShape != b.presetShape || a.outline != b.outline { effects = true }
+                        a.presetShape != b.presetShape || a.outline != b.outline ||
+                        a.hollow != b.hollow ||
+                        abs((a.cornerRadius ?? -1) - (b.cornerRadius ?? -1)) > 0.001 { effects = true }
                 }
                 if moved { flags.append("位置或尺寸") }
                 if typography { flags.append("字体或段落") }
@@ -287,12 +289,20 @@ struct StudentHandoutPreview: View {
     let deck: Deck
     let format: TeachingPDF.Format
     let save: (Data) -> Void
+    var exportDual: ((TeachingPDF.Format, Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var formatOverride: TeachingPDF.Format?
     @State private var hideTeacher = true
     @State private var includeBackups = false
     @State private var preview: Data?
     @State private var previewKey: Int?
-    private var requestKey: Int { (hideTeacher ? 2 : 0) + (includeBackups ? 1 : 0) }
+    private var activeFormat: TeachingPDF.Format {
+        let candidate = formatOverride ?? format
+        return candidate == .teacher ? .studentThree : candidate
+    }
+    private var requestKey: Int {
+        activeFormat.slidesPerPage * 10 + (hideTeacher ? 2 : 0) + (includeBackups ? 1 : 0)
+    }
     private var currentPreview: Data? { previewKey == requestKey ? preview : nil }
     @State private var failure: String?
     @State private var selectedPage = 0
@@ -300,8 +310,17 @@ struct StudentHandoutPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 14) {
                 Text("学生配布稿预览").font(.title2.bold())
+                Picker("每页版式", selection: Binding(
+                    get: { activeFormat },
+                    set: { formatOverride = $0 }
+                )) {
+                    ForEach(TeachingPDF.Format.studentFormats, id: \.self) { item in
+                        Text(item.shortTitle).tag(item)
+                    }
+                }
+                .frame(width: 170)
                 Spacer()
                 Toggle("隐藏答案页与教师批注", isOn: $hideTeacher)
                 Toggle("包含备用页", isOn: $includeBackups)
@@ -311,14 +330,23 @@ struct StudentHandoutPreview: View {
             } else if let failure { Text(failure).frame(maxHeight: .infinity) }
             else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             HStack {
+                if let exportDual {
+                    Button("一键双出（学生版 + 教师讲稿）…") {
+                        exportDual(activeFormat, includeBackups)
+                        dismiss()
+                    }
+                    .disabled(currentPreview == nil)
+                }
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("导出预览中的 PDF…") {
                     if let preview = currentPreview { save(preview); dismiss() }
-                }.disabled(currentPreview == nil)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(currentPreview == nil)
             }
         }
-        .padding(16).frame(width: 750, height: 590)
+        .padding(16).frame(width: 790, height: 600)
         .task(id: requestKey) { await render() }
     }
 
@@ -328,7 +356,7 @@ struct StudentHandoutPreview: View {
                 let total = deck.slides.count {
                     (includeBackups || !$0.isBackup) && (!hideTeacher || $0.teacherOnly != true)
                 }
-                Text("\(hideTeacher ? "隐藏教师内容后" : "当前配布稿") · \(total) 张幻灯片 / \(pdf.pageCount) 页 PDF")
+                Text("\(hideTeacher ? "隐藏教师内容后" : "当前配布稿") · \(activeFormat.shortTitle) · \(total) 张幻灯片 / \(pdf.pageCount) 页 PDF")
                     .font(.headline)
                 Spacer()
                 Button("适合页面") { fitPage = true }.tint(fitPage ? .accentColor : .secondary)
@@ -365,7 +393,7 @@ struct StudentHandoutPreview: View {
         let hidden = hideTeacher
         let backups = includeBackups
         let input = deck
-        let outputFormat = format
+        let outputFormat = activeFormat
         do {
             let data = try await Task.detached(priority: .userInitiated) {
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")

@@ -275,6 +275,7 @@ struct SlideObject: Codable, Identifiable, Equatable {
     var buildEffect: LectureEffect?
     var hasShapeText: Bool?
     var shapeTextColor: String?
+    var cornerRadius: Double?
 
     var isLocked: Bool { locked == true }
 
@@ -530,7 +531,8 @@ struct Deck: Codable, Equatable {
                     }
                 }
                 let validShapeText = object.shapeTextColor.map { $0.utf8.count == 6 && Int($0, radix: 16) != nil } ?? true
-                guard validShapeText, object.buildEffect?.valid != false, object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
+                let validCornerRadius = object.cornerRadius.map { $0.isFinite && (0...0.5).contains($0) } ?? true
+                guard validShapeText, validCornerRadius, object.buildEffect?.valid != false, object.playbackOptions?.valid != false, object.typeOptions?.valid != false, abs(object.x) <= 10_000, abs(object.y) <= 10_000,
                       (1...10_000).contains(object.width), (1...10_000).contains(object.height),
                       (8...200).contains(object.fontSize), object.textLayout?.isValid != false,
                       object.characterStyle?.isValid != false, object.pictureCrop?.isValid != false,
@@ -556,8 +558,14 @@ struct Deck: Codable, Equatable {
 
 enum SlideExportError: LocalizedError {
     case noRegularPages
+    case noAnnotatedPages
 
     var errorDescription: String? {
-        "课件中只有备用页。请勾选「包含备用页」，或将至少一页设为正片。"
+        switch self {
+        case .noRegularPages:
+            return "课件中只有备用页。请勾选「包含备用页」，或将至少一页设为正片。"
+        case .noAnnotatedPages:
+            return "本次放映没有可导出的板书标注页。"
+        }
     }
 }

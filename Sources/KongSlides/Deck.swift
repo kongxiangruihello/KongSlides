@@ -59,13 +59,18 @@ enum SlideDrawing {
             switch object.kind {
             case .rectangle:
                 context.setFillColor(Palette.color(object.color).cgColor)
-                let path = OfficeDrawing.path(object.presetShape, in: rect)
+                let path = OfficeDrawing.path(object.presetShape, in: rect, cornerRadius: object.cornerRadius)
                 if object.hollow != true { context.addPath(path); context.fillPath() }
                 if let border = object.outline, border.width > 0 {
+                    context.saveGState()
                     context.setLineWidth(border.width)
                     context.setStrokeColor(Palette.color(border.color).cgColor)
+                    if let dash = border.dash, dash != .solid {
+                        context.setLineDash(phase: 0, lengths: dash.pattern.map { $0 * border.width })
+                    }
                     context.addPath(path)
                     context.strokePath()
+                    context.restoreGState()
                 }
                 if object.hasShapeText == true && !object.text.isEmpty {
                     drawText(object.asTextRenderObject, in: rect, context: context)
@@ -99,7 +104,7 @@ enum SlideDrawing {
         }
         context.clip(to: rect)
         if let shape = object.presetShape {
-            context.addPath(OfficeDrawing.path(shape, in:rect))
+            context.addPath(OfficeDrawing.path(shape, in:rect, cornerRadius: object.cornerRadius))
             context.clip()
         }
         let target = object.pictureCrop?.imageRect(inside: rect) ?? rect
@@ -120,21 +125,51 @@ enum SlideDrawing {
     }
 
     private static func drawConnector(_ line: SlideConnector, object: SlideObject, canvasHeight: CGFloat, context: CGContext) {
-        let ends = line.endpoints(in: object.frame)
-        let start = CGPoint(x: ends.start.x, y: canvasHeight - ends.start.y)
-        let end = CGPoint(x: ends.end.x, y: canvasHeight - ends.end.y)
+        func flip(_ pt: CGPoint) -> CGPoint { CGPoint(x: pt.x, y: canvasHeight - pt.y) }
         let color = Palette.color(object.color).cgColor
         context.saveGState()
         context.setStrokeColor(color)
         context.setFillColor(color)
         context.setLineWidth(line.weight)
         context.setLineDash(phase: 0, lengths: line.dash.pattern.map { $0 * line.weight })
-        context.move(to: start)
-        context.addLine(to: end)
-        context.strokePath()
+        let startTip: CGPoint
+        let startToward: CGPoint
+        let endTip: CGPoint
+        let endToward: CGPoint
+        switch line.routing {
+        case .straight:
+            let ends = line.endpoints(in: object.frame)
+            let s = flip(ends.start)
+            let e = flip(ends.end)
+            context.move(to: s)
+            context.addLine(to: e)
+            context.strokePath()
+            startTip = s; startToward = e
+            endTip = e; endToward = s
+        case .elbow:
+            let pts = line.elbowPoints(in: object.frame).map(flip)
+            context.move(to: pts[0])
+            for pt in pts.dropFirst() { context.addLine(to: pt) }
+            context.strokePath()
+            startTip = pts[0]
+            startToward = pts.count > 1 ? pts[1] : pts[0]
+            endTip = pts[pts.count - 1]
+            endToward = pts.count > 1 ? pts[pts.count - 2] : pts[0]
+        case .curved:
+            let curve = line.curveControls(in: object.frame)
+            let s = flip(curve.start)
+            let c1 = flip(curve.control1)
+            let c2 = flip(curve.control2)
+            let e = flip(curve.end)
+            context.move(to: s)
+            context.addCurve(to: e, control1: c1, control2: c2)
+            context.strokePath()
+            startTip = s; startToward = c1
+            endTip = e; endToward = c2
+        }
         context.setLineDash(phase: 0, lengths: [])
-        drawArrow(line.startArrow, tip: start, toward: end, weight: line.weight, context: context)
-        drawArrow(line.endArrow, tip: end, toward: start, weight: line.weight, context: context)
+        drawArrow(line.startArrow, tip: startTip, toward: startToward, weight: line.weight, context: context)
+        drawArrow(line.endArrow, tip: endTip, toward: endToward, weight: line.weight, context: context)
         context.restoreGState()
     }
 
@@ -196,6 +231,11 @@ enum SlideDrawing {
                     if border.width <= 0 { continue }
                     context.setStrokeColor(Palette.color(border.color).cgColor)
                     context.setLineWidth(border.width)
+                    if let dash = border.dash, dash != .solid {
+                        context.setLineDash(phase: 0, lengths: dash.pattern.map { $0 * border.width })
+                    } else {
+                        context.setLineDash(phase: 0, lengths: [])
+                    }
                     context.strokeLineSegments(between: [a,b])
                 }
             } else { context.stroke(area) }
@@ -210,8 +250,49 @@ enum SlideDrawing {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
+    static func drawInk(_ strokes: [PresentationStroke], canvas: SlideCanvas = .widescreen, in context: CGContext) {
+        guard !strokes.isEmpty else { return }
+        for stroke in strokes where !stroke.points.isEmpty {
+            let pts = stroke.points.map {
+                CGPoint(x: $0.x * canvas.width, y: canvas.height * (1.0 - $0.y))
+            }
+            let cgColor = Palette.color(stroke.color).cgColor
+            let width = max(1.0, CGFloat(stroke.width))
+            context.saveGState()
+            if stroke.opacity < 0.999 {
+                context.setAlpha(max(0.05, min(1.0, stroke.opacity)))
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            context.setStrokeColor(cgColor)
+            context.setFillColor(cgColor)
+            context.setLineWidth(width)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            if pts.count == 1 {
+                context.fillEllipse(in: CGRect(x: pts[0].x - width / 2, y: pts[0].y - width / 2, width: width, height: width))
+            } else {
+                context.move(to: pts[0])
+                for pt in pts.dropFirst() { context.addLine(to: pt) }
+                context.strokePath()
+            }
+            if stroke.opacity < 0.999 {
+                context.endTransparencyLayer()
+            }
+            context.restoreGState()
+        }
+    }
+
     static func pdf(_ deck: Deck, includeBackups: Bool = true, to url: URL) throws {
-        let pages = try deck.pagesForPDF(includeBackups: includeBackups)
+        try annotatedPDF(deck, annotations: [:], onlyAnnotatedPages: false, includeBackups: includeBackups, to: url)
+    }
+
+    static func annotatedPDF(_ deck: Deck, annotations: [UUID: [PresentationStroke]],
+                             onlyAnnotatedPages: Bool = false, includeBackups: Bool = true, to url: URL) throws {
+        var pages = try deck.pagesForPDF(includeBackups: includeBackups)
+        if onlyAnnotatedPages {
+            pages = pages.filter { !(annotations[$0.element.id] ?? []).isEmpty }
+            guard !pages.isEmpty else { throw SlideExportError.noAnnotatedPages }
+        }
         guard let buffer = CFDataCreateMutable(nil, 0),
               let consumer = CGDataConsumer(data: buffer) else {
             throw CocoaError(.fileWriteUnknown)
@@ -223,6 +304,9 @@ enum SlideDrawing {
         for (_, slide) in pages {
             context.beginPDFPage(nil)
             draw(slide, images: deck.images, in: context, canvas: deck.pageCanvas)
+            if let strokes = annotations[slide.id], !strokes.isEmpty {
+                drawInk(strokes, canvas: deck.pageCanvas, in: context)
+            }
             context.endPDFPage()
         }
         context.closePDF()
