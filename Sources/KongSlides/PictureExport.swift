@@ -55,4 +55,110 @@ enum PictureExport {
         guard CGImageDestinationFinalize(writer) else { throw CocoaError(.fileWriteUnknown) }
         return bytes as Data
     }
+
+    static func renderSlidePNG(
+        _ slide: Slide,
+        images: [UUID: Data],
+        canvas: SlideCanvas = .widescreen,
+        scale: Double = 2.0,
+        hideTeacherOnly: Bool = false,
+        ink: [PresentationStroke] = []
+    ) throws -> Data {
+        let clampedScale = min(4.0, max(0.5, scale))
+        let w = max(1, Int((Double(canvas.width) * clampedScale).rounded()))
+        let h = max(1, Int((Double(canvas.height) * clampedScale).rounded()))
+        guard let cg = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        cg.interpolationQuality = .high
+        cg.scaleBy(x: CGFloat(w) / canvas.width, y: CGFloat(h) / canvas.height)
+        var renderedSlide = slide
+        if hideTeacherOnly {
+            renderedSlide.objects.removeAll { $0.teacherOnly == true }
+        }
+        SlideDrawing.draw(renderedSlide, images: images, in: cg, canvas: canvas)
+        if !ink.isEmpty {
+            SlideDrawing.drawInk(ink, canvas: canvas, in: cg)
+        }
+        let bytes = NSMutableData()
+        guard let cgImage = cg.makeImage(),
+              let writer = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        CGImageDestinationAddImage(writer, cgImage, nil)
+        guard CGImageDestinationFinalize(writer) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return bytes as Data
+    }
+
+    static func exportDeckPNGs(
+        _ deck: Deck,
+        slideIDs: Set<UUID>? = nil,
+        includeBackups: Bool = false,
+        hideTeacherOnly: Bool = false,
+        annotations: [UUID: [PresentationStroke]] = [:],
+        scale: Double = 2.0,
+        in folder: URL,
+        baseName: String
+    ) throws -> URL {
+        let targetDeck = hideTeacherOnly ? deck.studentCopy(hideTeacherContent: true, includeBackups: true) : deck
+        let pages: [(offset: Int, element: Slide)]
+        if let slideIDs, !slideIDs.isEmpty {
+            pages = targetDeck.slides.enumerated().filter { slideIDs.contains($0.element.id) }
+        } else {
+            pages = targetDeck.slides.enumerated().filter {
+                (includeBackups || !$0.element.isBackup) && (!hideTeacherOnly || $0.element.teacherOnly != true)
+            }
+        }
+        guard !pages.isEmpty else { throw SlideExportError.noRegularPages }
+
+        let disallowed = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:\\"))
+        let safeBase = String(baseName.components(separatedBy: disallowed).joined(separator: "-").prefix(40))
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let stem = safeBase.isEmpty ? "课件" : safeBase
+        let files = FileManager.default
+        let tempDir = folder.appendingPathComponent(".KongSlidesPNG-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: tempDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: tempDir) }
+
+        for (_, pair) in pages.enumerated() {
+            let pageNumber = pair.offset + 1
+            let rawTitle = pair.element.title
+                .components(separatedBy: disallowed)
+                .joined(separator: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanTitle = rawTitle.isEmpty ? "幻灯片" : String(rawTitle.prefix(28))
+            let name = String(format: "%03d-%@.png", pageNumber, cleanTitle)
+            let png = try renderSlidePNG(
+                pair.element,
+                images: targetDeck.images,
+                canvas: targetDeck.pageCanvas,
+                scale: scale,
+                hideTeacherOnly: hideTeacherOnly,
+                ink: annotations[pair.element.id] ?? []
+            )
+            try png.write(to: tempDir.appendingPathComponent(name), options: .atomic)
+        }
+
+        for number in 1...100 {
+            let suffix = number == 1 ? "" : "-\(number)"
+            let destination = folder.appendingPathComponent("\(stem)-高清图片\(suffix)", isDirectory: true)
+            do {
+                try files.moveItem(at: tempDir, to: destination)
+                return destination
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                continue
+            }
+        }
+        throw CocoaError(.fileWriteFileExists)
+    }
 }

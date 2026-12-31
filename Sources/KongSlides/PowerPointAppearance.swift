@@ -87,19 +87,24 @@ extension PowerPointLayout {
 }
 
 struct ImportedBorder: Codable, Equatable {
-    let color: String
-    let width: Double
+    var color: String
+    var width: Double
+    var dash: SlideConnector.Dash? = nil
     var valid: Bool { color.utf8.count == 6 && UInt32(color, radix: 16) != nil && (0...100).contains(width) }
     var xml: String {
-        width == 0 ? "<a:noFill/>" : "<a:solidFill><a:srgbClr val=\"\(color)\"/></a:solidFill>"
+        guard width > 0 else { return "<a:noFill/>" }
+        let dashXML = (dash != nil && dash != .solid) ? "<a:prstDash val=\"\(dash!.rawValue)\"/>" : ""
+        return "<a:solidFill><a:srgbClr val=\"\(color)\"/></a:solidFill>\(dashXML)"
     }
 }
 
 enum OfficeDrawing {
     static let shapes: Set<String> = ["rect","roundRect","ellipse","triangle","diamond","rightArrow","leftArrow","upArrow","downArrow","hexagon","chevron"]
-    static func path(_ preset: String?, in r: CGRect) -> CGPath {
-        if preset == "roundRect" {
-            let radius = min(r.width, r.height) / 6
+    static func path(_ preset: String?, in r: CGRect, cornerRadius: Double? = nil) -> CGPath {
+        if preset == "roundRect" || ((preset == nil || preset == "rect") && (cornerRadius ?? 0) > 0) {
+            let fraction = cornerRadius.map { min(0.5, max(0, $0)) } ?? (preset == "roundRect" ? 1.0 / 6.0 : 0)
+            if fraction <= 0.0001 { return CGPath(rect: r, transform: nil) }
+            let radius = min(r.width, r.height) * CGFloat(fraction)
             return CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
         if preset == "ellipse" { return CGPath(ellipseIn: r, transform: nil) }

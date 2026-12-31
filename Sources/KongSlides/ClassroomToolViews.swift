@@ -4,7 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ClassroomToolSheet: String, Identifiable {
-    case replace, batch, footer, shows, review, compatibility, studentTwo, studentThree, benchmark, toolbar
+    case replace, batch, footer, shows, review, compatibility
+    case studentOne, studentTwo, studentThree, studentFour, studentSix
+    case benchmark, toolbar
     var id: Self { self }
 }
 

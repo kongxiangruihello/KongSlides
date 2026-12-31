@@ -48,16 +48,19 @@ struct ImportedTable {
                     guard let line = properties?.child(name) else { continue }
                     let width = line.child("noFill") == nil ? min(100, max(0, (line.number("w") ?? 7620) * textUnit)) : 0
                     let color = context.color(line) ?? "D2DAE6"
-                    if color != "D2DAE6" || abs(width - 0.6) > 0.00001 {
-                        borders[name] = ImportedBorder(color: color, width: width)
+                    let dash = line.child("prstDash")?.value("val")
+                        .flatMap(SlideConnector.Dash.init(rawValue:))
+                        .flatMap { $0 == .solid ? nil : $0 }
+                    if color != "D2DAE6" || abs(width - 0.6) > 0.00001 || dash != nil {
+                        borders[name] = ImportedBorder(color: color, width: width, dash: dash)
                     }
                 }
                 if !borders.isEmpty { cell.borders = borders }
                 let lineNames = ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr"]
                 approximate = approximate || lineNames.contains { name in
                     guard let line = properties?.child(name) else { return false }
-                    return (line.child("prstDash")?.value("val").map { $0 != "solid" } ?? false) ||
-                        !["lnL", "lnR", "lnT", "lnB"].contains(name)
+                    let unsupportedDash = line.child("prstDash")?.value("val").map { SlideConnector.Dash(rawValue: $0) == nil } ?? false
+                    return unsupportedDash || !["lnL", "lnR", "lnT", "lnB"].contains(name)
                 } || ["gradFill", "blipFill", "pattFill", "cell3D"].contains { properties?.child($0) != nil } ||
                     properties?.child("solidFill").map { fill in
                         cell.fill == nil || fill.elementChildren.first?.elementChildren.isEmpty == false

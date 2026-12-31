@@ -26,6 +26,68 @@ struct ChapterRehearsal: Identifiable {
     var seconds = 0.0
 }
 
+struct PresentationStroke: Codable, Equatable {
+    enum Kind: String, Codable {
+        case pen
+        case highlighter
+    }
+
+    var kind: Kind = .pen
+    var points: [CGPoint]
+    var color: String
+    var width: Double
+    var opacity: Double
+
+    static func distanceSquared(from p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        guard len2 > 0.000_000_1 else {
+            return (p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y)
+        }
+        let t = min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+        let projX = a.x + t * dx
+        let projY = a.y + t * dy
+        return (p.x - projX) * (p.x - projX) + (p.y - projY) * (p.y - projY)
+    }
+
+    func hits(_ point: CGPoint, radius: CGFloat = 0.024) -> Bool {
+        guard !points.isEmpty else { return false }
+        let r2 = radius * radius
+        if points.count == 1 {
+            return Self.distanceSquared(from: point, toSegment: points[0], points[0]) <= r2
+        }
+        for idx in 0..<(points.count - 1) {
+            if Self.distanceSquared(from: point, toSegment: points[idx], points[idx + 1]) <= r2 {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+enum PresentationInkTool: String, CaseIterable {
+    case pen = "画笔"
+    case highlighter = "荧光笔"
+    case eraser = "橡皮擦"
+
+    static let penColors: [(name: String, hex: String)] = [
+        ("朱红", "D93025"),
+        ("宝蓝", "1A73E8"),
+        ("翠绿", "188038"),
+        ("明橙", "E37400"),
+        ("墨黑", "202124"),
+        ("纯白", "FFFFFF")
+    ]
+
+    static let highlighterColors: [(name: String, hex: String)] = [
+        ("荧光黄", "F9AB00"),
+        ("荧光绿", "34A853"),
+        ("荧光蓝", "4285F4"),
+        ("荧光粉", "F06292")
+    ]
+}
+
 final class PresentationController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var deck = Deck()
     @Published var buildStep = 0
@@ -89,7 +151,77 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     @Published var noteIndex = 0
     @Published var discussionEnd: Date?
     @Published var drawingEnabled = false
-    @Published var ink: [[CGPoint]] = []
+    @Published var inkTool: PresentationInkTool = .pen
+    @Published var penColor = "D93025"
+    @Published var highlighterColor = "F9AB00"
+    @Published var pageInk: [UUID: [PresentationStroke]] = [:]
+
+    var currentSlideID: UUID? {
+        deck.slides.indices.contains(index) ? deck.slides[index].id : nil
+    }
+
+    var currentInk: [PresentationStroke] {
+        currentSlideID.flatMap { pageInk[$0] } ?? []
+    }
+
+    var hasAnyInk: Bool {
+        pageInk.values.contains { !$0.isEmpty }
+    }
+
+    func selectInkTool(_ tool: PresentationInkTool) {
+        pointerMode = 0
+        inkTool = tool
+        drawingEnabled = true
+    }
+
+    func appendInkPoint(_ point: CGPoint, continuing strokeIndex: Int?) -> Int? {
+        guard let slideID = currentSlideID else { return nil }
+        var strokes = pageInk[slideID] ?? []
+        if let strokeIndex, strokes.indices.contains(strokeIndex) {
+            strokes[strokeIndex].points.append(point)
+            pageInk[slideID] = strokes
+            return strokeIndex
+        } else {
+            let isHighlighter = inkTool == .highlighter
+            let newStroke = PresentationStroke(
+                kind: isHighlighter ? .highlighter : .pen,
+                points: [point],
+                color: isHighlighter ? highlighterColor : penColor,
+                width: isHighlighter ? 20.0 : 3.8,
+                opacity: isHighlighter ? 0.36 : 1.0
+            )
+            strokes.append(newStroke)
+            pageInk[slideID] = strokes
+            return strokes.count - 1
+        }
+    }
+
+    @discardableResult
+    func eraseInk(at point: CGPoint, radius: CGFloat = 0.024) -> Bool {
+        guard let slideID = currentSlideID, var strokes = pageInk[slideID], !strokes.isEmpty else { return false }
+        let before = strokes.count
+        strokes.removeAll { $0.hits(point, radius: radius) }
+        guard strokes.count != before else { return false }
+        pageInk[slideID] = strokes.isEmpty ? nil : strokes
+        return true
+    }
+
+    @discardableResult
+    func undoStroke() -> Bool {
+        guard let slideID = currentSlideID, var strokes = pageInk[slideID], !strokes.isEmpty else { return false }
+        _ = strokes.popLast()
+        pageInk[slideID] = strokes.isEmpty ? nil : strokes
+        return true
+    }
+
+    func clearCurrentPageInk() {
+        guard let slideID = currentSlideID else { return }
+        pageInk[slideID] = nil
+    }
+
+    func clearAllInk() {
+        pageInk.removeAll()
+    }
 
     private(set) var projection: NSWindow?
     private var console: NSWindow?
@@ -98,6 +230,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     private var preferredConsole: UInt32?
     private var active = false
     private var rehearsalCompletion: (([ChapterRehearsal]) -> Void)?
+    private var inkCompletion: (([UUID: [PresentationStroke]]) -> Void)?
     private var rehearsalPages: [Int] = []
     private var rehearsal: [ChapterRehearsal] = []
     private var chapterStartedAt = 0.0
@@ -121,7 +254,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
     func start(deck: Deck, at index: Int, show: ClassroomShow? = nil,
                onCorrection: ((UUID,UUID,String,String)->Bool)? = nil,
                onReview: ((ClassroomReview) -> Void)? = nil,
-               onRehearsalFinished: (([ChapterRehearsal]) -> Void)? = nil) -> Bool {
+               onRehearsalFinished: (([ChapterRehearsal]) -> Void)? = nil,
+               onInkFinished: (([UUID: [PresentationStroke]]) -> Void)? = nil) -> Bool {
         let route = show.map { $0.positions(in: deck) }
         let first = route.flatMap(\.first) ?? (show == nil ? deck.firstPresentationIndex(at: index) : nil)
         guard let first else { return false }
@@ -133,6 +267,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         buildStep = 0; buildSince = Date()
         rehearsalCompletion = onRehearsalFinished
         reviewCompletion = onReview
+        inkCompletion = onInkFinished
         customPositions = route
         warmPages()
         visited = [first]
@@ -158,6 +293,10 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = event.window,
                   window === self.projection || window === self.console else { return event }
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "z", !(window.firstResponder is NSTextView) {
+                if self.undoStroke() { return nil }
+            }
             guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
             if event.keyCode == 53 { self.stop(); return nil }
             if window.firstResponder is NSTextView { return event }
@@ -175,7 +314,15 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
             case 13: self.toggleWhite()
             case 33: if self.dualScreen, window === self.console { self.stepNote(-1) }
             case 30: if self.dualScreen, window === self.console { self.stepNote(1) }
-            case 35: self.pointerMode = 0; self.drawingEnabled.toggle()
+            case 35:
+                if self.drawingEnabled && self.inkTool == .pen { self.drawingEnabled = false }
+                else { self.selectInkTool(.pen) }
+            case 4:
+                if self.drawingEnabled && self.inkTool == .highlighter { self.drawingEnabled = false }
+                else { self.selectInkTool(.highlighter) }
+            case 14:
+                if self.drawingEnabled && self.inkTool == .eraser { self.drawingEnabled = false }
+                else { self.selectInkTool(.eraser) }
             case 8: if !self.dualScreen { self.showSingleScreenControls.toggle() }
             default: return event
             }
@@ -227,7 +374,6 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         if index != position {
             stopMovie()
             recordRehearsalElapsed()
-            ink.removeAll()
             noteIndex = 0
             if !visited.contains(position) { visited.append(position) }
         }
@@ -287,6 +433,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         let completion = rehearsalCompletion
         let results = rehearsal
         let onReview = reviewCompletion
+        let onInk = inkCompletion
+        let collectedInk = active ? pageInk.filter { !$0.value.isEmpty } : [:]
         let route = customPositions ?? deck.slides.indices.filter { $0 >= showStartIndex && !deck.slides[$0].isBackup }
         let visitedSet = Set(visited)
         let summary = active && onReview != nil ? ClassroomReview(
@@ -297,6 +445,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         ) : nil
         rehearsalCompletion = nil
         reviewCompletion = nil
+        inkCompletion = nil
         customPositions = nil
         visited = []
         rehearsalPages.removeAll()
@@ -315,7 +464,8 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         discussionEnd = nil
         noteIndex = 0
         drawingEnabled = false
-        ink.removeAll()
+        inkTool = .pen
+        pageInk.removeAll()
         for window in windows {
             window.delegate = nil
             window.orderOut(nil)
@@ -326,6 +476,7 @@ final class PresentationController: NSObject, ObservableObject, NSWindowDelegate
         deck = Deck()
         completion?(results)
         if let summary { onReview?(summary) }
+        if !collectedInk.isEmpty { onInk?(collectedInk) }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -464,16 +615,21 @@ private struct ProjectionView: View {
             $0.frame.maxY > session.deck.pageCanvas.height * 0.8
         }) ? .top : .bottom) {
             if !session.dualScreen && session.showSingleScreenControls && !session.projectionBlanked {
-                HStack(spacing: 14) {
-                    Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil && session.buildStep == 0)
-                    Text("\(session.index + 1) / \(session.deck.slides.count)").monospacedDigit()
-                    Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil && session.buildStep >= session.builds)
-                    BackupPageMenu(session: session)
-                    ProjectionTools(session: session)
-                    Button("隐藏控件") { session.showSingleScreenControls = false }.help("按 C 再显示控件")
-                    Button("结束放映", action: session.stop)
+                VStack(spacing: 8) {
+                    if session.drawingEnabled {
+                        PresentationInkToolbar(session: session)
+                    }
+                    HStack(spacing: 14) {
+                        Button("上一页") { session.step(-1) }.disabled(session.sequentialIndex(-1) == nil && session.buildStep == 0)
+                        Text("\(session.index + 1) / \(session.deck.slides.count)").monospacedDigit()
+                        Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil && session.buildStep >= session.builds)
+                        BackupPageMenu(session: session)
+                        ProjectionTools(session: session)
+                        Button("隐藏控件") { session.showSingleScreenControls = false }.help("按 C 再显示控件")
+                        Button("结束放映", action: session.stop)
+                    }
+                    .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 12))
                 }
-                .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 12))
                 .padding(.vertical, 22)
             }
         }
@@ -567,6 +723,9 @@ private struct PresenterView: View {
                 Button("下一页") { session.step(1) }.disabled(session.sequentialIndex(1) == nil && session.buildStep >= session.builds)
                 Spacer(minLength: 5)
                 BackupPageMenu(session: session)
+            }
+            if session.drawingEnabled {
+                PresentationInkToolbar(session: session)
             }
             if !session.projectionBlanked,
                let movie = session.movies.first(where: { $0.id == session.playingID }) ?? session.movies.first {
@@ -675,11 +834,77 @@ private struct ProjectionTools: View {
             if session.player != nil { Button("停止视频", action: session.stopMovie) }
             Button(session.blackScreen ? "恢复投影（B）" : "黑屏（B）", action: session.toggleBlack)
             Button(session.whiteScreen ? "恢复投影（W）" : "白屏（W）", action: session.toggleWhite)
-            Button(session.drawingEnabled ? "停用临时画笔（P）" : "启用临时画笔（P）") {
-                session.pointerMode = 0; session.drawingEnabled.toggle()
+            Section("课堂板书") {
+                Button(session.drawingEnabled && session.inkTool == .pen ? "停用画笔（P）" : "画笔（P）") {
+                    if session.drawingEnabled && session.inkTool == .pen { session.drawingEnabled = false }
+                    else { session.selectInkTool(.pen) }
+                }
+                Button(session.drawingEnabled && session.inkTool == .highlighter ? "停用荧光笔（H）" : "荧光笔（H）") {
+                    if session.drawingEnabled && session.inkTool == .highlighter { session.drawingEnabled = false }
+                    else { session.selectInkTool(.highlighter) }
+                }
+                Button(session.drawingEnabled && session.inkTool == .eraser ? "停用橡皮擦（E）" : "橡皮擦（E）") {
+                    if session.drawingEnabled && session.inkTool == .eraser { session.drawingEnabled = false }
+                    else { session.selectInkTool(.eraser) }
+                }
+                Button("撤销上一笔（⌘Z）") { _ = session.undoStroke() }
+                    .disabled(session.currentInk.isEmpty)
+                Button("清除本页笔迹") { session.clearCurrentPageInk() }
+                    .disabled(session.currentInk.isEmpty)
+                Button("清除全部板书") { session.clearAllInk() }
+                    .disabled(!session.hasAnyInk)
             }
-            Button("清除本页笔迹") { session.ink.removeAll() }.disabled(session.ink.isEmpty)
         }
+    }
+}
+
+private struct PresentationInkToolbar: View {
+    @ObservedObject var session: PresentationController
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(PresentationInkTool.allCases, id: \.self) { tool in
+                let selected = session.drawingEnabled && session.inkTool == tool
+                Button(tool.rawValue) { session.selectInkTool(tool) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(selected ? Color.accentColor : Color.secondary.opacity(0.32))
+                    .controlSize(.small)
+            }
+            if session.inkTool != .eraser {
+                let palette = session.inkTool == .highlighter ? PresentationInkTool.highlighterColors : PresentationInkTool.penColors
+                let activeHex = session.inkTool == .highlighter ? session.highlighterColor : session.penColor
+                HStack(spacing: 5) {
+                    ForEach(palette, id: \.hex) { entry in
+                        Button {
+                            if session.inkTool == .highlighter { session.highlighterColor = entry.hex }
+                            else { session.penColor = entry.hex }
+                        } label: {
+                            Circle()
+                                .fill(Color(nsColor: Palette.color(entry.hex)))
+                                .frame(width: 15, height: 15)
+                                .overlay {
+                                    Circle().strokeBorder(activeHex == entry.hex ? Color.primary : Color.secondary.opacity(0.45),
+                                                          lineWidth: activeHex == entry.hex ? 2.2 : 0.9)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .help(entry.name)
+                    }
+                }
+            }
+            Divider().frame(height: 16)
+            Button("撤销") { _ = session.undoStroke() }
+                .controlSize(.small)
+                .disabled(session.currentInk.isEmpty)
+            Button("清页") { session.clearCurrentPageInk() }
+                .controlSize(.small)
+                .disabled(session.currentInk.isEmpty)
+            Button("收起") { session.drawingEnabled = false }
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: .rect(cornerRadius: 10))
     }
 }
 
@@ -691,11 +916,22 @@ private struct PresentationInk: View {
 
     var body: some View {
         Canvas { graphics, size in
-            for stroke in session.ink {
-                var line = Path()
-                let points = stroke.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-                line.addLines(points)
-                graphics.stroke(line, with: .color(.red), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+            let scale = max(0.25, size.width / max(1, session.deck.pageCanvas.width))
+            for stroke in session.currentInk {
+                let points = stroke.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+                guard !points.isEmpty else { continue }
+                let color = Color(nsColor: Palette.color(stroke.color)).opacity(stroke.opacity)
+                let lineWidth = max(1.2, CGFloat(stroke.width) * scale)
+                if points.count == 1 {
+                    let dot = CGRect(x: points[0].x - lineWidth / 2, y: points[0].y - lineWidth / 2,
+                                     width: lineWidth, height: lineWidth)
+                    graphics.fill(Path(ellipseIn: dot), with: .color(color))
+                } else {
+                    var line = Path()
+                    line.addLines(points)
+                    graphics.stroke(line, with: .color(color),
+                                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+                }
             }
         }
         .clipped()
@@ -710,11 +946,11 @@ private struct PresentationInk: View {
                                 let h = max(1, geometry.size.height)
                                 let point = CGPoint(x: min(1, max(0, value.location.x / w)),
                                                     y: min(1, max(0, value.location.y / h)))
-                                if let lastStroke, session.ink.indices.contains(lastStroke) {
-                                    session.ink[lastStroke].append(point)
+                                if session.inkTool == .eraser {
+                                    session.eraseInk(at: point)
+                                    lastStroke = nil
                                 } else {
-                                    session.ink.append([point])
-                                    lastStroke = session.ink.count - 1
+                                    lastStroke = session.appendInkPoint(point, continuing: lastStroke)
                                 }
                             }
                             .onEnded { _ in lastStroke = nil })

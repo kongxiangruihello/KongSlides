@@ -250,10 +250,19 @@ enum PowerPoint {
             if picture.flipHorizontal { transform += " flipH=\"1\"" }
             if picture.flipVertical { transform += " flipV=\"1\"" }
         }
+        let effectivePreset = object.presetShape.flatMap { OfficeDrawing.shapes.contains($0) ? $0 : nil }
+            ?? ((object.cornerRadius ?? 0) > 0 ? "roundRect" : "rect")
+        let avLst: String
+        if effectivePreset == "roundRect", let cr = object.cornerRadius {
+            let adj = Int((min(0.5, max(0, cr)) * 100_000).rounded())
+            avLst = "<a:avLst><a:gd name=\"adj\" fmla=\"val \(adj)\"/></a:avLst>"
+        } else {
+            avLst = "<a:avLst/>"
+        }
         return """
         <a:xfrm\(transform)><a:off x="\(emu(object.x))" y="\(emu(object.y))"/>
         <a:ext cx="\(emu(object.width))" cy="\(emu(object.height))"/></a:xfrm>
-        <a:prstGeom prst="\(object.presetShape.flatMap { OfficeDrawing.shapes.contains($0) ? $0 : nil } ?? "rect")"><a:avLst/></a:prstGeom>
+        <a:prstGeom prst="\(effectivePreset)">\(avLst)</a:prstGeom>
         """
     }
 
@@ -303,7 +312,7 @@ enum PowerPoint {
         <p:cxnSp><p:nvCxnSpPr><p:cNvPr id="\(id)" name="Connector \(id)"/><p:cNvCxnSpPr>\(links)</p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr>
         <p:spPr><a:xfrm\(flipH)\(flipV)><a:off x="\(min(startX, endX))" y="\(min(startY, endY))"/>
         <a:ext cx="\(abs(endX - startX))" cy="\(abs(endY - startY))"/></a:xfrm>
-        <a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>
+        <a:prstGeom prst="\(line.routing.powerPointPreset)"><a:avLst/></a:prstGeom>
         <a:ln w="\(emu(line.weight))">\(fill(object.color))<a:prstDash val="\(line.dash.rawValue)"/>
         <a:headEnd type="\(line.startArrow.rawValue)"/><a:tailEnd type="\(line.endArrow.rawValue)"/></a:ln></p:spPr></p:cxnSp>
         """

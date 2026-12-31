@@ -468,6 +468,7 @@ struct ShapePreviewIcon: Shape {
 struct ShapePickerPopover: View {
     let insertShape: (String, Int) -> Void
     let insertConnector: (SlideConnector.Arrow, SlideConnector.Arrow) -> Void
+    var insertRoutedConnector: ((SlideConnector.Arrow, SlideConnector.Arrow, SlideConnector.Routing) -> Void)? = nil
     @AppStorage("preferredShapeStyleIndex") private var selectedStyle = 0
 
     var body: some View {
@@ -541,27 +542,85 @@ struct ShapePickerPopover: View {
             Divider()
 
             Text("连接线（支持吸附形状边缘）").font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Button {
-                    insertConnector(.none, .none)
-                } label: {
-                    Label("直线", systemImage: "line.diagonal")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Button {
+                        if let insertRoutedConnector { insertRoutedConnector(.none, .none, .straight) }
+                        else { insertConnector(.none, .none) }
+                    } label: {
+                        Label("直线", systemImage: "line.diagonal")
+                    }
+                    Button {
+                        if let insertRoutedConnector { insertRoutedConnector(.none, .triangle, .straight) }
+                        else { insertConnector(.none, .triangle) }
+                    } label: {
+                        Label("单向箭头", systemImage: "arrow.up.right")
+                    }
+                    Button {
+                        if let insertRoutedConnector { insertRoutedConnector(.triangle, .triangle, .straight) }
+                        else { insertConnector(.triangle, .triangle) }
+                    } label: {
+                        Label("双向箭头", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
                 }
-                Button {
-                    insertConnector(.none, .triangle)
-                } label: {
-                    Label("单向箭头", systemImage: "arrow.up.right")
-                }
-                Button {
-                    insertConnector(.triangle, .triangle)
-                } label: {
-                    Label("双向箭头", systemImage: "arrow.up.left.and.arrow.down.right")
+                if let insertRoutedConnector {
+                    HStack(spacing: 8) {
+                        Button {
+                            insertRoutedConnector(.none, .triangle, .elbow)
+                        } label: {
+                            Label("正交折线箭头", systemImage: "arrow.turn.down.right")
+                        }
+                        Button {
+                            insertRoutedConnector(.none, .triangle, .curved)
+                        } label: {
+                            Label("平滑曲线箭头", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        }
+                    }
                 }
             }
             .controlSize(.small)
         }
         .padding(14)
         .frame(width: 308)
+    }
+}
+
+struct ShapeQuickFlowHandles: View {
+    let object: SlideObject
+    let scale: CGFloat
+    let canvas: SlideCanvas
+    let extend: (SlideConnector.Attachment.Edge) -> Void
+
+    var body: some View {
+        let angle = object.pictureAppearance?.angle ?? 0
+        ZStack(alignment: .topLeading) {
+            ForEach(SlideConnector.Attachment.Edge.allCases, id: \.rawValue) { edge in
+                let anchor = edge.point(in: object.frame, angle: angle)
+                let outward = edge.outwardVector
+                let pos = CGPoint(
+                    x: anchor.x * scale + outward.x * 20,
+                    y: anchor.y * scale + outward.y * 20
+                )
+                if pos.x >= 8 && pos.x <= canvas.width * scale - 8 &&
+                    pos.y >= 8 && pos.y <= canvas.height * scale - 8 {
+                    Button {
+                        extend(edge)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18, height: 18)
+                            .background(Color(nsColor: .windowBackgroundColor).opacity(0.96), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.2))
+                            .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+                    }
+                    .buttonStyle(.plain)
+                    .position(x: pos.x, y: pos.y)
+                    .help("向\(edge.directionTitle)一键衍生并连线新流程节点")
+                    .accessibilityLabel("向\(edge.directionTitle)添加流程节点")
+                }
+            }
+        }
     }
 }
 
