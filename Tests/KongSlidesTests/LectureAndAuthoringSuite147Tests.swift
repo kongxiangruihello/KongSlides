@@ -180,7 +180,7 @@ final class LectureAndAuthoringSuite147Tests: XCTestCase {
 
         let pptxURL = tempDir.appendingPathComponent("shape-table-147.pptx")
         try PowerPoint.write(deck, to: pptxURL)
-        let imported = try PowerPoint.read(pptxURL)
+        let imported = try PowerPoint.read(pptxURL, prepareImage: { $0 }).deck
 
         let importedShape = try XCTUnwrap(imported.slides.first?.objects.first { $0.kind == .rectangle })
         XCTAssertEqual(importedShape.presetShape, "roundRect")
@@ -229,7 +229,7 @@ final class LectureAndAuthoringSuite147Tests: XCTestCase {
 
         let pptxURL = tempDir.appendingPathComponent("connectors-147.pptx")
         try PowerPoint.write(deck, to: pptxURL)
-        let imported = try PowerPoint.read(pptxURL)
+        let imported = try PowerPoint.read(pptxURL, prepareImage: { $0 }).deck
         let importedRoutings = imported.slides[0].objects.compactMap { $0.connector?.routing }
         XCTAssertEqual(importedRoutings, [.elbow, .curved])
         XCTAssertNotNil(thirdID)
@@ -264,7 +264,7 @@ final class LectureAndAuthoringSuite147Tests: XCTestCase {
 
         let pptxURL = tempDir.appendingPathComponent("code-block.pptx")
         try PowerPoint.write(deck, to: pptxURL)
-        let imported = try PowerPoint.read(pptxURL)
+        let imported = try PowerPoint.read(pptxURL, prepareImage: { $0 }).deck
         let importedCard = try XCTUnwrap(imported.slides.first?.objects.first)
         XCTAssertTrue(importedCard.text.contains("def fib"))
     }
