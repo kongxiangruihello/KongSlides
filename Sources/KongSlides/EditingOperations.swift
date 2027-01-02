@@ -431,6 +431,34 @@ extension Deck {
         slides = remaining
         return true
     }
+
+    @discardableResult
+    mutating func reorderSlidesToSlot(
+        _ movingIDs: Set<UUID>,
+        primary: UUID,
+        target: UUID,
+        after: Bool,
+        adoptSection: Bool = false
+    ) -> Bool {
+        let effective = movingIDs.contains(primary) ? movingIDs : [primary]
+        guard !effective.contains(target),
+              slides.contains(where: { $0.id == primary }),
+              let targetIndex = slides.firstIndex(where: { $0.id == target }) else { return false }
+        let targetSection = slides[targetIndex].section
+        var extracted = slides.filter { effective.contains($0.id) }
+        guard !extracted.isEmpty else { return false }
+        if adoptSection {
+            for idx in extracted.indices {
+                extracted[idx].section = targetSection
+            }
+        }
+        var remaining = slides.filter { !effective.contains($0.id) }
+        guard let destination = remaining.firstIndex(where: { $0.id == target }) else { return false }
+        remaining.insert(contentsOf: extracted, at: destination + (after ? 1 : 0))
+        guard remaining != slides else { return false }
+        slides = remaining
+        return true
+    }
 }
 
 struct SidebarPageSelection: Equatable {

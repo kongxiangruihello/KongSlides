@@ -5,26 +5,62 @@ import UniformTypeIdentifiers
 
 // List creates tasks only for visible cards. Never serialize the embedded movie
 // to build a thumbnail key, since only its poster participates in the drawing.
+struct ThumbnailImageToken: Equatable, Sendable {
+    let count: Int
+    let head: UInt64
+    let tail: UInt64
+
+    init(_ data: Data) {
+        count = data.count
+        head = Self.sample(data, offset: 0)
+        tail = Self.sample(data, offset: max(0, data.count - 8))
+    }
+
+    static func sample(_ data: Data, offset: Int) -> UInt64 {
+        guard !data.isEmpty else { return 0 }
+        let clamped = max(0, min(offset, data.count - 1))
+        let lower = data.index(data.startIndex, offsetBy: clamped)
+        let upper = data.index(lower, offsetBy: min(8, data.count - clamped))
+        var value: UInt64 = 0
+        for byte in data[lower..<upper] {
+            value = (value << 8) | UInt64(byte)
+        }
+        return value
+    }
+}
+
 struct PageThumbnail: View, Equatable {
     struct Input: Equatable, @unchecked Sendable {
         var slide: Slide
         let images: [UUID: Data]
+        let imageTokens: [UUID: ThumbnailImageToken]
         let canvas: SlideCanvas
 
         init(_ row: Slide, in deck: Deck) {
             slide = row
-            slide.originalPDFPage = nil
-            slide.importReport = nil
-            slide.speakerNotes = ""
-            for i in slide.objects.indices {
-                slide.objects[i].movie = nil
+            if slide.originalPDFPage != nil { slide.originalPDFPage = nil }
+            if slide.importReport != nil { slide.importReport = nil }
+            if !slide.speakerNotes.isEmpty { slide.speakerNotes = "" }
+            if slide.objects.contains(where: { $0.movie != nil }) {
+                for i in slide.objects.indices where slide.objects[i].movie != nil {
+                    slide.objects[i].movie = nil
+                }
             }
             var used = [UUID: Data]()
+            var tokens = [UUID: ThumbnailImageToken]()
             for object in slide.objects {
-                if let id = object.imageID { used[id] = deck.images[id] }
+                if let id = object.imageID, tokens[id] == nil, let data = deck.images[id] {
+                    used[id] = data
+                    tokens[id] = ThumbnailImageToken(data)
+                }
             }
             images = used
+            imageTokens = tokens
             canvas = deck.pageCanvas
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.canvas == rhs.canvas && lhs.imageTokens == rhs.imageTokens && lhs.slide == rhs.slide
         }
     }
 
@@ -71,13 +107,13 @@ final class ThumbnailMemoryCache: @unchecked Sendable {
     private final class SlideBox {
         let slide: Slide
         let canvas: SlideCanvas
-        let images: [UUID: Data]
+        let imageTokens: [UUID: ThumbnailImageToken]
         let image: CGImage
 
         init(input: PageThumbnail.Input, image: CGImage) {
             self.slide = input.slide
             self.canvas = input.canvas
-            self.images = input.images
+            self.imageTokens = input.imageTokens
             self.image = image
         }
     }
@@ -103,11 +139,15 @@ final class ThumbnailMemoryCache: @unchecked Sendable {
         bySlideID.removeAllObjects()
     }
 
+    func cachedImage(forSlideID id: UUID) -> CGImage? {
+        bySlideID.object(forKey: id as NSUUID)?.image
+    }
+
     func matching(_ input: PageThumbnail.Input) -> CGImage? {
         guard let box = bySlideID.object(forKey: input.slide.id as NSUUID),
               box.canvas == input.canvas,
-              box.slide == input.slide,
-              box.images == input.images else {
+              box.imageTokens == input.imageTokens,
+              box.slide == input.slide else {
             return nil
         }
         return box.image
@@ -128,36 +168,18 @@ private final class ImageDigestCache: @unchecked Sendable {
     static let shared = ImageDigestCache()
 
     private struct Entry {
-        let count: Int
-        let head: UInt64
-        let tail: UInt64
+        let token: ThumbnailImageToken
         let digest: String
     }
 
     private let lock = NSLock()
     private var entries: [UUID: Entry] = [:]
 
-    private static func sample(_ data: Data, offset: Int) -> UInt64 {
-        guard !data.isEmpty else { return 0 }
-        let clamped = max(0, min(offset, data.count - 1))
-        let lower = data.index(data.startIndex, offsetBy: clamped)
-        let upper = data.index(lower, offsetBy: min(8, data.count - clamped))
-        var value: UInt64 = 0
-        for byte in data[lower..<upper] {
-            value = (value << 8) | UInt64(byte)
-        }
-        return value
-    }
-
     func digest(for id: UUID, data: Data?) -> String {
         guard let data else { return "-" }
-        let head = Self.sample(data, offset: 0)
-        let tail = Self.sample(data, offset: max(0, data.count - 8))
+        let token = ThumbnailImageToken(data)
         if let hit = lock.withLock({ () -> String? in
-            guard let existing = entries[id],
-                  existing.count == data.count,
-                  existing.head == head,
-                  existing.tail == tail else { return nil }
+            guard let existing = entries[id], existing.token == token else { return nil }
             return existing.digest
         }) {
             return hit
@@ -165,7 +187,7 @@ private final class ImageDigestCache: @unchecked Sendable {
         let computed = LargeMedia.digest(data)
         lock.withLock {
             if entries.count >= 2048 { entries.removeAll(keepingCapacity: true) }
-            entries[id] = Entry(count: data.count, head: head, tail: tail, digest: computed)
+            entries[id] = Entry(token: token, digest: computed)
         }
         return computed
     }

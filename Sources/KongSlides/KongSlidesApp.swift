@@ -114,11 +114,7 @@ struct EditorView: View {
     @State private var tableCellAnchor: String?
     @State private var spaceHeld = false
     @State private var canvasPan: CGSize = .zero
-    @State private var draggingPage: UUID?
-    @State private var pageDropTarget: UUID?
-    @State private var pageDropAfter = false
-    @State private var edgeScrollAnchor: UUID?
-    @State private var edgeScroll: Task<Void, Never>?
+    @State private var pageDragSession = SidebarDragSession()
     @State private var selectedPageIDs: Set<UUID> = []
     @State private var pageSelectionAnchor: UUID?
     @State private var pageToReveal: UUID?
@@ -365,7 +361,7 @@ struct EditorView: View {
             imageCache.clear()
             importTask?.cancel()
             recoveryPending?.cancel()
-            edgeScroll?.cancel()
+            pageDragSession.cancel()
             locateTask?.cancel()
             RecoverySession.shared.close(recoveryID)
         }
@@ -1397,20 +1393,16 @@ struct EditorView: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("slide-thumbnail-" + row.id.uuidString)
             .background(SidebarCardPosition(id: row.id, cards: sidebarCards).allowsHitTesting(false))
+            .modifier(SidebarRowDragModifier(
+                enabled: canReorderRows,
+                rowID: row.id,
+                session: pageDragSession,
+                onStart: { location in
+                    beginSidebarRowDrag(row, position: position, at: location)
+                }
+            ))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ClassroomRowDrag(enabled: canReorderRows, destinationLabel: pageDropTarget == row.id ? dropLocation(row.id) : nil,
-                                    after: pageDropAfter,
-                                    provider: { startPageDrag(row.id) },
-                                    entered: {
-                                        if $0 {
-                                            pageDropTarget = row.id
-                                            pageDropAfter = false
-                                            edgeScrollAnchor = row.id
-                                        }
-                                        else if pageDropTarget == row.id { pageDropTarget = nil }
-                                    },
-                                    dropped: { dropPage(before: row.id) }))
         .contextMenu {
             let pages = selectedPages.contains(row.id) ? selectedPages : [row.id]
             Button("所选 \(pages.count) 页另存为 PPTX…") { exportSelected(pages, format: .powerPoint) }
@@ -2994,6 +2986,7 @@ struct EditorView: View {
         guard session.screen == .editor, inlineGraphic == nil, cropTarget == nil, !session.opening else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
+            if pageDragSession.active { pageDragSession.cancel(); return true }
             if finding { closeFind(); return true }
             if styleBrush != nil { styleBrush = nil; styleBrushLocked = false; return true }
             if editingID != nil {
@@ -3248,6 +3241,7 @@ struct EditorView: View {
     }
 
     private func chooseSidebarPage(_ id: UUID) {
+        guard !pageDragSession.active && !pageDragSession.recentlyEnded else { return }
         let modifiers = NSEvent.modifierFlags
         let command = modifiers.contains(.command)
         let shift = modifiers.contains(.shift)
@@ -3340,12 +3334,6 @@ struct EditorView: View {
         document.deck = updated
         slideID = current
         return true
-    }
-
-    private func reorder(from offsets: IndexSet, to destination: Int) {
-        let current = slide.id
-        document.deck.slides.move(fromOffsets: offsets, toOffset: destination)
-        slideID = current
     }
 
     private func addObject(_ object: SlideObject) {
@@ -4916,61 +4904,39 @@ struct EditorView: View {
 
     private var canReorderRows: Bool { search.isEmpty && slideFilter == .all && collapsedSections.isEmpty }
 
-    private func startPageDrag(_ id: UUID) -> NSItemProvider {
-        draggingPage = id
-        edgeScrollAnchor = id
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: classroomSlideDragType, visibility: .ownProcess) { complete in
-            complete(Data(id.uuidString.utf8), nil)
-            return nil
+    private func beginSidebarRowDrag(_ row: Slide, position: Int, at location: CGPoint) {
+        guard canReorderRows else { return }
+        let currentSelected = selectedPages.isEmpty ? [slide.id] : selectedPages
+        let moving = currentSelected.contains(row.id) ? currentSelected : [row.id]
+        let preview = ThumbnailMemoryCache.shared.cachedImage(forSlideID: row.id)
+        pageDragSession.begin(
+            primaryID: row.id,
+            movingIDs: moving,
+            previewImage: preview,
+            pageNumber: position + 1,
+            pageTitle: row.title,
+            initialLocationInViewport: location,
+            cards: sidebarCards,
+            pageNumberLookup: { id in
+                directory.position(id, in: document.deck.slides).map { $0 + 1 }
+            },
+            onCommit: { movingIDs, primaryID, targetID, after in
+                commitSidebarReorder(moving: movingIDs, primary: primaryID, target: targetID, after: after)
+            }
+        )
+    }
+
+    private func commitSidebarReorder(moving: Set<UUID>, primary: UUID, target: UUID, after: Bool) {
+        var updated = deck
+        guard updated.reorderSlidesToSlot(moving, primary: primary, target: target, after: after) else { return }
+        let preservedCurrent = slide.id
+        let keepSelectionSet = moving.count > 1 || selectedPages.contains(primary)
+        document.deck = updated
+        slideID = preservedCurrent
+        if keepSelectionSet {
+            selectedPageIDs = moving
+            pageSelectionAnchor = primary
         }
-        return provider
-    }
-
-    private func dropPage(before destination: UUID, after: Bool = false) -> Bool {
-        defer { stopPageDrag() }
-        guard let source = draggingPage, source != destination,
-              let first = deck.slides.firstIndex(where: { $0.id == source }),
-              let target = deck.slides.firstIndex(where: { $0.id == destination }) else { return false }
-        reorder(from: IndexSet(integer: first), to: target + (after ? 1 : 0))
-        return true
-    }
-
-    private func stopPageDrag() {
-        edgeScroll?.cancel()
-        edgeScroll = nil
-        draggingPage = nil
-        pageDropTarget = nil
-        pageDropAfter = false
-        edgeScrollAnchor = nil
-    }
-
-    private func scrollEdge(_ side: VerticalEdge, using proxy: ScrollViewProxy) -> some View {
-        Rectangle().fill(Color.accentColor.opacity(0.1)).frame(height: 18).contentShape(Rectangle())
-            .onDrop(of: [classroomSlideDragType], delegate: ClassroomDropHandler(entered: { near in
-                edgeScroll?.cancel()
-                edgeScroll = nil
-                guard near, let draggingPage else { return }
-                let direction = side == .top ? -1 : 1
-                let pages = deck.slides.map(\.id)
-                guard var cursor = pages.firstIndex(of: edgeScrollAnchor ?? draggingPage) else { return }
-                edgeScroll = Task { @MainActor in
-                    while !Task.isCancelled {
-                        let next = cursor + direction
-                        guard pages.indices.contains(next) else { return }
-                        cursor = next
-                        edgeScrollAnchor = pages[cursor]
-                        pageDropTarget = pages[cursor]
-                        pageDropAfter = side == .bottom
-                        withAnimation(.linear(duration: 0.13)) { proxy.scrollTo(pages[cursor], anchor: side == .top ? .top : .bottom) }
-                        try? await Task.sleep(for: .milliseconds(155))
-                    }
-                }
-            }, dropped: {
-                guard let edgeScrollAnchor else { stopPageDrag(); return false }
-                return dropPage(before: edgeScrollAnchor, after: side == .bottom)
-            }))
-            .accessibilityHidden(true)
     }
 
     private func exportTarget(format: UTType, name: String) async -> URL? {
@@ -5137,9 +5103,6 @@ struct EditorView: View {
                 }
                 if !filtered.contains(where: { $0.id == slide.id }) { Text("当前页在筛选范围外") }
             }
-            if let target = pageDropTarget {
-                Text(dropLocation(target)).foregroundStyle(Color.accentColor)
-            }
         }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
     }
 
@@ -5169,24 +5132,17 @@ struct EditorView: View {
                             slideRow(row)
                         }
                     }
-                    if canReorderRows, let last = deck.slides.last {
-                        Color.clear.frame(height: 14).contentShape(Rectangle())
-                            .onDrop(of: [classroomSlideDragType], delegate: ClassroomDropHandler(entered: { inside in
-                                pageDropTarget = inside ? last.id : nil
-                                pageDropAfter = inside
-                            }, dropped: { dropPage(before: last.id, after: true) }))
-                    }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
             }
+            .coordinateSpace(name: "sidebarViewport")
             .accessibilityIdentifier("sidebar-list")
             .onScrollPhaseChange { _, phase in
                 if !finding && !chapterStarts.isEmpty && (phase == .idle || phase == .decelerating) {
                     updateSidebarVisibleChapter()
                 }
             }
-            .overlay(alignment: .top) { if draggingPage != nil { scrollEdge(.top, using: scroll) } }
-            .overlay(alignment: .bottom) { if draggingPage != nil { scrollEdge(.bottom, using: scroll) } }
+            .overlay { SidebarDragOverlayView(session: pageDragSession) }
             .task(id: pageToReveal) {
                 guard let target = pageToReveal else { return }
                 await Task.yield()
@@ -5210,12 +5166,6 @@ struct EditorView: View {
             }
         }
     }
-
-    private func dropLocation(_ id: UUID) -> String {
-        "移到第 \(positionForRow(id)) 页\(pageDropAfter ? "之后" : "之前")"
-    }
-
-    private func positionForRow(_ id: UUID) -> Int { (directory.position(id, in: deck.slides) ?? 0) + 1 }
 
     private func sectionCount(_ id: UUID) -> String {
         sectionRange(id).map { "\($0.count) 页" } ?? ""
@@ -5279,20 +5229,90 @@ struct EditorView: View {
 }
 
 @MainActor
-private final class SidebarCards {
+final class SidebarCards {
     private let views = NSMapTable<NSUUID, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
+    private weak var activeScrollView: NSScrollView?
 
     func register(_ view: NSView, for id: UUID) {
         views.setObject(view, forKey: id as NSUUID)
+        if let sv = view.enclosingScrollView {
+            activeScrollView = sv
+        }
+    }
+
+    func scrollView() -> NSScrollView? {
+        if let sv = activeScrollView, sv.window != nil {
+            return sv
+        }
+        let enumerator = views.keyEnumerator()
+        while let key = enumerator.nextObject() as? NSUUID {
+            if let card = views.object(forKey: key),
+               card.window != nil,
+               let sv = card.enclosingScrollView {
+                activeScrollView = sv
+                return sv
+            }
+        }
+        return nil
+    }
+
+    func visibleCardFramesInScrollViewport() -> (scrollView: NSScrollView, viewportSize: CGSize, cards: [SidebarCardViewportFrame])? {
+        guard let scrollView = scrollView(), scrollView.window != nil else { return nil }
+        let scrollInWin = scrollView.convert(scrollView.bounds, to: nil)
+        let viewportSize = scrollInWin.size
+        guard viewportSize.height > 0 else { return nil }
+        var frames: [SidebarCardViewportFrame] = []
+        var deadKeys: [NSUUID] = []
+        let enumerator = views.keyEnumerator()
+        while let key = enumerator.nextObject() as? NSUUID {
+            guard let card = views.object(forKey: key) else {
+                deadKeys.append(key)
+                continue
+            }
+            guard card.window === scrollView.window,
+                  !card.isHiddenOrHasHiddenAncestor,
+                  card.enclosingScrollView === scrollView,
+                  !card.bounds.isEmpty else { continue }
+            let cardInWin = card.convert(card.bounds, to: nil)
+            let minY = scrollInWin.maxY - cardInWin.maxY
+            let maxY = scrollInWin.maxY - cardInWin.minY
+            if maxY >= -48 && minY <= viewportSize.height + 48 {
+                frames.append(SidebarCardViewportFrame(id: key as UUID, minY: minY, maxY: maxY, width: cardInWin.width))
+            }
+        }
+        for key in deadKeys {
+            views.removeObject(forKey: key)
+        }
+        return (scrollView, viewportSize, frames)
+    }
+
+    @discardableResult
+    func scrollByPixels(_ deltaDownward: CGFloat) -> Bool {
+        guard abs(deltaDownward) > 0.1,
+              let scrollView = scrollView(),
+              scrollView.window != nil else { return false }
+        let clip = scrollView.contentView
+        let current = clip.bounds
+        var destination = current
+        destination.origin.y += clip.isFlipped ? deltaDownward : -deltaDownward
+        let constrained = clip.constrainBoundsRect(destination).origin
+        guard abs(constrained.y - current.origin.y) > 0.2 else { return false }
+        clip.scroll(to: constrained)
+        scrollView.reflectScrolledClipView(clip)
+        return true
     }
 
     func topVisibleCardID() -> UUID? {
         var bestID: UUID?
         var bestY = CGFloat.greatestFiniteMagnitude
+        var deadKeys: [NSUUID] = []
         let enumerator = views.keyEnumerator()
         while let key = enumerator.nextObject() as? NSUUID {
-            guard let card = views.object(forKey: key),
-                  card.window != nil,
+            guard let card = views.object(forKey: key) else {
+                deadKeys.append(key)
+                continue
+            }
+            guard card.window != nil,
                   let scrollView = card.enclosingScrollView,
                   !card.bounds.isEmpty else { continue }
             let clip = scrollView.contentView
@@ -5301,6 +5321,9 @@ private final class SidebarCards {
                 bestY = cardBounds.minY
                 bestID = key as UUID
             }
+        }
+        for key in deadKeys {
+            views.removeObject(forKey: key)
         }
         return bestID
     }

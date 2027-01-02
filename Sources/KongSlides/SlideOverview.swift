@@ -1,5 +1,66 @@
 import AppKit
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+private final class OverviewDropState {
+    var targetID: UUID?
+}
+
+@MainActor
+private final class OverviewLayoutCache {
+    private var cachedSlides: [Slide] = []
+    private(set) var indexByID: [UUID: Int] = [:]
+    private(set) var orderedIDs: [UUID] = []
+    private var cachedSections: [SlideOverviewSection]?
+    private(set) var hasNamedSections = false
+
+    @discardableResult
+    func sync(with deck: Deck) -> Bool {
+        guard cachedSlides != deck.slides else { return hasNamedSections }
+        cachedSlides = deck.slides
+        var indices = [UUID: Int](minimumCapacity: deck.slides.count)
+        var ids = [UUID]()
+        ids.reserveCapacity(deck.slides.count)
+        var named = false
+        for (idx, slide) in deck.slides.enumerated() {
+            indices[slide.id] = idx
+            ids.append(slide.id)
+            if !named && !slide.section.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                named = true
+            }
+        }
+        indexByID = indices
+        orderedIDs = ids
+        hasNamedSections = named
+        cachedSections = nil
+        return named
+    }
+
+    func sections(for deck: Deck) -> [SlideOverviewSection] {
+        sync(with: deck)
+        if let cachedSections { return cachedSections }
+        let computed = deck.overviewSections()
+        cachedSections = computed
+        return computed
+    }
+}
+
+private struct OverviewCardBorderOverlay: View {
+    let slideID: UUID
+    let isSelected: Bool
+    let dropState: OverviewDropState
+
+    var body: some View {
+        let isDropTarget = dropState.targetID == slideID
+        RoundedRectangle(cornerRadius: 4)
+            .strokeBorder(
+                isDropTarget ? Color.orange : (isSelected ? Color.accentColor : Color.secondary.opacity(0.22)),
+                lineWidth: isDropTarget || isSelected ? 2 : 1
+            )
+    }
+}
 
 struct SlideOverview: View {
     let deck: Deck
@@ -11,15 +72,14 @@ struct SlideOverview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selection: SidebarPageSelection?
     @State private var collapsedSections: Set<UUID> = []
-    @State private var dropTargetID: UUID?
+    @State private var dropState = OverviewDropState()
+    @State private var layoutCache = OverviewLayoutCache()
     @AppStorage("overviewCardWidth") private var cardWidth = 176.0
     @AppStorage("overviewGroupBySection") private var groupBySection = true
 
-    private var showSections: Bool {
-        groupBySection && deck.hasNamedSections
-    }
-
     var body: some View {
+        let hasNamedSections = layoutCache.sync(with: deck)
+        let showSections = groupBySection && hasNamedSections
         let selectedIDs = selection?.selected ?? []
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -28,7 +88,7 @@ struct SlideOverview: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                if deck.hasNamedSections {
+                if hasNamedSections {
                     Divider().frame(height: 16)
                     Toggle("按章节分组", isOn: $groupBySection)
                         .toggleStyle(.checkbox)
@@ -62,15 +122,15 @@ struct SlideOverview: View {
                 ScrollView {
                     if showSections {
                         LazyVStack(alignment: .leading, spacing: 16) {
-                            ForEach(deck.overviewSections()) { section in
-                                sectionBlock(section)
+                            ForEach(layoutCache.sections(for: deck)) { section in
+                                sectionBlock(section, showSections: showSections)
                             }
                         }
                         .padding(4)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 12)], spacing: 12) {
-                            ForEach(Array(deck.slides.enumerated()), id: \.element.id) { index, slide in
-                                overviewCard(index: index, slide: slide)
+                            ForEach(deck.slides) { slide in
+                                overviewCard(index: layoutCache.indexByID[slide.id] ?? 0, slide: slide, showSections: false)
                             }
                         }
                         .padding(4)
@@ -91,7 +151,7 @@ struct SlideOverview: View {
     }
 
     @ViewBuilder
-    private func sectionBlock(_ section: SlideOverviewSection) -> some View {
+    private func sectionBlock(_ section: SlideOverviewSection, showSections: Bool) -> some View {
         let isCollapsed = collapsedSections.contains(section.id)
         let sectionIDs = Set(section.entries.map(\.id))
         let allSelected = !sectionIDs.isEmpty && sectionIDs.isSubset(of: selection?.selected ?? [])
@@ -137,17 +197,16 @@ struct SlideOverview: View {
             if !isCollapsed {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 12)], spacing: 12) {
                     ForEach(section.entries) { entry in
-                        overviewCard(index: entry.index, slide: entry.slide)
+                        overviewCard(index: entry.index, slide: entry.slide, showSections: showSections)
                     }
                 }
             }
         }
     }
 
-    private func overviewCard(index: Int, slide: Slide) -> some View {
+    private func overviewCard(index: Int, slide: Slide, showSections: Bool) -> some View {
         let isSelected = selection?.selected.contains(slide.id) == true
         let isCurrent = slide.id == current
-        let isDropTarget = dropTargetID == slide.id
         return Button {
             let clicks = NSApp.currentEvent?.clickCount ?? 1
             let flags = NSEvent.modifierFlags.intersection([.shift, .command])
@@ -160,13 +219,10 @@ struct SlideOverview: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 PageThumbnail(input: PageThumbnail.Input(slide, in: deck), cache: imageCache)
+                    .equatable()
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(
-                                isDropTarget ? Color.orange : (isSelected ? Color.accentColor : Color.secondary.opacity(0.22)),
-                                lineWidth: isDropTarget || isSelected ? 2 : 1
-                            )
+                        OverviewCardBorderOverlay(slideID: slide.id, isSelected: isSelected, dropState: dropState)
                     )
                     .opacity(slide.isBackup ? 0.72 : 1.0)
                 HStack(spacing: 4) {
@@ -206,16 +262,62 @@ struct SlideOverview: View {
             Button("设为备用页") { setBackup(true, targets) }
             Button("设为正片") { setBackup(false, targets) }
         }
-        .draggable(slide.id.uuidString)
+        .draggable(slide.id.uuidString) {
+            overviewDragPreview(for: slide, index: index)
+        }
         .dropDestination(for: String.self) { values, _ in
-            dropTargetID = nil
+            if dropState.targetID == slide.id { dropState.targetID = nil }
             guard let value = values.first, let source = UUID(uuidString: value) else { return false }
             return performDrop(source: source, onto: slide.id, adoptSection: showSections)
         } isTargeted: { targeted in
             if targeted {
-                dropTargetID = slide.id
-            } else if dropTargetID == slide.id {
-                dropTargetID = nil
+                if dropState.targetID != slide.id { dropState.targetID = slide.id }
+            } else if dropState.targetID == slide.id {
+                dropState.targetID = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overviewDragPreview(for slide: Slide, index: Int) -> some View {
+        let count = effectiveSelection(for: slide.id).count
+        let width = min(220, max(136, cardWidth * 0.85))
+        let height = round(width * deck.pageCanvas.height / max(1, deck.pageCanvas.width))
+        ZStack(alignment: .topTrailing) {
+            VStack(alignment: .leading, spacing: 4) {
+                Color.white
+                    .frame(width: width, height: height)
+                    .overlay {
+                        if let cached = ThumbnailMemoryCache.shared.cachedImage(forSlideID: slide.id) {
+                            Image(decorative: cached, scale: 1)
+                                .resizable()
+                                .interpolation(.medium)
+                                .scaledToFit()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                HStack(spacing: 4) {
+                    Text("\(index + 1)")
+                        .font(.caption2.monospacedDigit().bold())
+                        .foregroundStyle(Color.accentColor)
+                    Text(slide.title)
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
+                .frame(width: width, alignment: .leading)
+            }
+            .padding(6)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor, lineWidth: 1.5))
+
+            if count > 1 {
+                Text("共 \(count) 页")
+                    .font(.caption2.monospacedDigit().bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor, in: Capsule())
+                    .offset(x: 4, y: -4)
             }
         }
     }
@@ -260,6 +362,7 @@ struct SlideOverview: View {
     private func select(_ id: UUID) {
         let flags = NSEvent.modifierFlags
         let mode: SidebarPageSelection.Click = flags.contains(.shift) ? .range : flags.contains(.command) ? .toggle : .single
-        selection?.click(id, in: deck.slides.map(\.id), mode: mode)
+        layoutCache.sync(with: deck)
+        selection?.click(id, in: layoutCache.orderedIDs, mode: mode)
     }
 }

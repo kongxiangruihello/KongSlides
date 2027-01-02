@@ -64,14 +64,19 @@ final class SlideDirectory {
         var next = [UUID: Int]()
         next.reserveCapacity(slides.count)
         chapters.removeAll(keepingCapacity: true)
+        let hasCachedFields = !fields.isEmpty
         for (offset, page) in slides.enumerated() {
-            if let old = positions[page.id], pages[old] != page { fields[page.id] = nil }
+            if hasCachedFields, fields[page.id] != nil, let old = positions[page.id], pages[old] != page {
+                fields[page.id] = nil
+            }
             next[page.id] = offset
             if !page.section.isEmpty && (offset == 0 || slides[offset - 1].section != page.section) {
                 chapters.append(page)
             }
         }
-        for id in positions.keys where next[id] == nil { fields[id] = nil }
+        if hasCachedFields {
+            for id in positions.keys where next[id] == nil { fields[id] = nil }
+        }
         positions = next
         pages = slides
         query = nil
