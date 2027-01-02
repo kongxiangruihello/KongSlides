@@ -294,4 +294,182 @@ struct CanvasSnap {
                     x: x?.target.location, y: y?.target.location, xLabel: x?.label, yLabel: y?.label,
                     xSpacing: x?.target.spans ?? [], ySpacing: y?.target.spans ?? [])
     }
+
+    static func resize(
+        original: CGRect,
+        proposed: CGRect,
+        handle: ResizeHandle,
+        siblingAnchors: [CGRect],
+        canvasRect: CGRect,
+        proportional: Bool,
+        fromCenter: Bool,
+        tolerance: CGFloat = 6
+    ) -> (frame: CGRect, guide: CanvasSnap?) {
+        let allAnchors = siblingAnchors + [canvasRect]
+        let xLines = allAnchors.flatMap { [$0.minX, $0.midX, $0.maxX] }
+        let yLines = allAnchors.flatMap { [$0.minY, $0.midY, $0.maxY] }
+
+        let movesLeft = handle == .topLeft || handle == .left || handle == .bottomLeft
+        let movesRight = handle == .topRight || handle == .right || handle == .bottomRight
+        let movesTop = handle == .topLeft || handle == .top || handle == .topRight
+        let movesBottom = handle == .bottomLeft || handle == .bottom || handle == .bottomRight
+
+        struct EdgeHit {
+            let newLength: CGFloat
+            let guideLine: CGFloat
+            let label: String
+            let distance: CGFloat
+        }
+
+        func bestHorizontalHit() -> EdgeHit? {
+            guard movesLeft || movesRight else { return nil }
+            var best: EdgeHit?
+            func consider(newWidth: CGFloat, line: CGFloat, label: String, dist: CGFloat) {
+                guard dist <= tolerance, newWidth >= 12, newWidth <= 1920 else { return }
+                if best == nil || dist < best!.distance {
+                    best = EdgeHit(newLength: newWidth, guideLine: line, label: label, distance: dist)
+                }
+            }
+            if fromCenter {
+                for line in xLines {
+                    if movesRight {
+                        let dist = abs(line - proposed.maxX)
+                        let half = line - original.midX
+                        if half > 6 { consider(newWidth: half * 2, line: line, label: "右边缘", dist: dist) }
+                    }
+                    if movesLeft {
+                        let dist = abs(line - proposed.minX)
+                        let half = original.midX - line
+                        if half > 6 { consider(newWidth: half * 2, line: line, label: "左边缘", dist: dist) }
+                    }
+                }
+            } else if movesRight {
+                for line in xLines {
+                    consider(newWidth: line - original.minX, line: line, label: "右边缘", dist: abs(line - proposed.maxX))
+                }
+            } else if movesLeft {
+                for line in xLines {
+                    consider(newWidth: original.maxX - line, line: line, label: "左边缘", dist: abs(line - proposed.minX))
+                }
+            }
+            for sib in siblingAnchors where sib.width >= 12 {
+                let dist = abs(sib.width - proposed.width)
+                let guideX: CGFloat
+                if fromCenter {
+                    guideX = movesLeft ? original.midX - sib.width / 2 : original.midX + sib.width / 2
+                } else {
+                    guideX = movesLeft ? original.maxX - sib.width : original.minX + sib.width
+                }
+                consider(newWidth: sib.width, line: guideX, label: "等宽 \(Int(sib.width.rounded()))", dist: dist)
+            }
+            return best
+        }
+
+        func bestVerticalHit() -> EdgeHit? {
+            guard movesTop || movesBottom else { return nil }
+            var best: EdgeHit?
+            func consider(newHeight: CGFloat, line: CGFloat, label: String, dist: CGFloat) {
+                guard dist <= tolerance, newHeight >= 12, newHeight <= 1080 else { return }
+                if best == nil || dist < best!.distance {
+                    best = EdgeHit(newLength: newHeight, guideLine: line, label: label, distance: dist)
+                }
+            }
+            if fromCenter {
+                for line in yLines {
+                    if movesBottom {
+                        let dist = abs(line - proposed.maxY)
+                        let half = line - original.midY
+                        if half > 6 { consider(newHeight: half * 2, line: line, label: "下边缘", dist: dist) }
+                    }
+                    if movesTop {
+                        let dist = abs(line - proposed.minY)
+                        let half = original.midY - line
+                        if half > 6 { consider(newHeight: half * 2, line: line, label: "上边缘", dist: dist) }
+                    }
+                }
+            } else if movesBottom {
+                for line in yLines {
+                    consider(newHeight: line - original.minY, line: line, label: "下边缘", dist: abs(line - proposed.maxY))
+                }
+            } else if movesTop {
+                for line in yLines {
+                    consider(newHeight: original.maxY - line, line: line, label: "上边缘", dist: abs(line - proposed.minY))
+                }
+            }
+            for sib in siblingAnchors where sib.height >= 12 {
+                let dist = abs(sib.height - proposed.height)
+                let guideY: CGFloat
+                if fromCenter {
+                    guideY = movesTop ? original.midY - sib.height / 2 : original.midY + sib.height / 2
+                } else {
+                    guideY = movesTop ? original.maxY - sib.height : original.minY + sib.height
+                }
+                consider(newHeight: sib.height, line: guideY, label: "等高 \(Int(sib.height.rounded()))", dist: dist)
+            }
+            return best
+        }
+
+        let xHit = bestHorizontalHit()
+        let yHit = bestVerticalHit()
+        guard xHit != nil || yHit != nil else { return (proposed, nil) }
+
+        var finalWidth = proposed.width
+        var finalHeight = proposed.height
+        var snapX: CGFloat?
+        var snapY: CGFloat?
+        var labelX: String?
+        var labelY: String?
+
+        if proportional && original.width > 1 && original.height > 1 {
+            let aspect = original.height / original.width
+            let pickX: Bool = {
+                if let xHit, let yHit { return xHit.distance <= yHit.distance }
+                return xHit != nil
+            }()
+            if pickX, let xHit {
+                let candidateH = xHit.newLength * aspect
+                if (12...1080).contains(candidateH) {
+                    finalWidth = xHit.newLength
+                    finalHeight = candidateH
+                    snapX = xHit.guideLine
+                    labelX = xHit.label
+                }
+            } else if let yHit {
+                let candidateW = yHit.newLength / aspect
+                if (12...1920).contains(candidateW) {
+                    finalHeight = yHit.newLength
+                    finalWidth = candidateW
+                    snapY = yHit.guideLine
+                    labelY = yHit.label
+                }
+            }
+        } else {
+            if let xHit {
+                finalWidth = xHit.newLength
+                snapX = xHit.guideLine
+                labelX = xHit.label
+            }
+            if let yHit {
+                finalHeight = yHit.newLength
+                snapY = yHit.guideLine
+                labelY = yHit.label
+            }
+        }
+
+        let finalX: CGFloat = {
+            if fromCenter && (movesLeft || movesRight) { return original.midX - finalWidth / 2 }
+            if movesLeft { return original.maxX - finalWidth }
+            return original.minX
+        }()
+        let finalY: CGFloat = {
+            if fromCenter && (movesTop || movesBottom) { return original.midY - finalHeight / 2 }
+            if movesTop { return original.maxY - finalHeight }
+            return original.minY
+        }()
+
+        let snappedFrame = CGRect(x: finalX, y: finalY, width: finalWidth, height: finalHeight)
+        guard snapX != nil || snapY != nil else { return (proposed, nil) }
+        let guide = CanvasSnap(delta: .zero, x: snapX, y: snapY, xLabel: labelX, yLabel: labelY)
+        return (snappedFrame, guide)
+    }
 }

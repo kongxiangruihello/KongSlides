@@ -80,6 +80,11 @@ private struct ActiveObjectDrag: Equatable {
     var primaryID: UUID
     var movingIDs: Set<UUID>
     var delta: CGSize
+    var duplicating = false
+}
+
+private final class CanvasPointerBox {
+    var point: CGPoint?
 }
 
 struct EditorView: View {
@@ -110,6 +115,8 @@ struct EditorView: View {
     @State private var canvasSnap: CanvasSnap?
     @State private var activeDrag: ActiveObjectDrag?
     @State private var activeTransform: ActiveObjectTransform?
+    @State private var duplicateMemory: SmartDuplicateMemory?
+    @State private var canvasPointer = CanvasPointerBox()
     @State private var selectedTableCells: Set<String> = []
     @State private var tableCellAnchor: String?
     @State private var spaceHeld = false
@@ -366,10 +373,13 @@ struct EditorView: View {
             RecoverySession.shared.close(recoveryID)
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard !importing, urls.count == 1, let url = urls.first,
-                  url.isFileURL, ["kongslides", "pptx", "ppt"].contains(url.pathExtension.lowercased()) else { return false }
-            session.open(url)
-            return true
+            guard !importing, !session.opening, !session.saving else { return false }
+            if urls.count == 1, let url = urls.first, CanvasImageDropPlanner.isDeckFileURL(url) {
+                session.open(url)
+                return true
+            }
+            let center = CGPoint(x: deck.pageCanvas.width / 2, y: deck.pageCanvas.height / 2)
+            return handleDroppedImageURLs(urls, at: center, allowReplace: false)
         }
         .onChange(of: session.findRequest) {
             guard session.screen == .editor else { return }
@@ -1453,18 +1463,22 @@ struct EditorView: View {
         var current = liveGraphic?.slide ?? slide
         if liveGraphic == nil {
             if let drag = activeDrag {
-                let dx = Double(drag.delta.width)
-                let dy = Double(drag.delta.height)
-                for idx in current.objects.indices where drag.movingIDs.contains(current.objects[idx].id) {
-                    current.objects[idx].x += dx
-                    current.objects[idx].y += dy
+                if drag.duplicating {
+                    current.applyDuplicateDragPreview(movingIDs: drag.movingIDs, delta: drag.delta)
+                } else {
+                    let dx = Double(drag.delta.width)
+                    let dy = Double(drag.delta.height)
+                    for idx in current.objects.indices where drag.movingIDs.contains(current.objects[idx].id) {
+                        current.objects[idx].x += dx
+                        current.objects[idx].y += dy
+                    }
+                    current.resolveConnectorAttachments()
                 }
-                current.resolveConnectorAttachments()
             }
             if let transform = activeTransform {
                 current.applyCanvasTransform(transform)
                 switch transform {
-                case .resize, .rotate:
+                case .resize, .multiResize, .rotate:
                     current.resolveConnectorAttachments()
                 case .connector, .tableTracks:
                     break
@@ -1548,9 +1562,18 @@ struct EditorView: View {
                         .clipped()
                         .shadow(color: .black.opacity(0.15), radius: 12, y: 5)
                         .accessibilityIdentifier("editor-canvas-" + slide.id.uuidString)
+                        .onContinuousHover(coordinateSpace: .local) { phase in
+                            if case .active(let pt) = phase {
+                                canvasPointer.point = CGPoint(x: pt.x / scale, y: pt.y / scale)
+                            }
+                        }
                         .onTapGesture { clearObjectSelection() }
                         .gesture(objectMarqueeGesture(scale: scale))
                         .contextMenu {
+                            let clickPoint = canvasPointer.point
+                            Button("在此处新建文本框") {
+                                insertTextBoxAtCanvasPoint(clickPoint)
+                            }
                             Menu("插入形状") {
                                 ForEach(SlideShapeCatalog.all) { spec in
                                     Button(spec.title) {
@@ -1562,6 +1585,14 @@ struct EditorView: View {
                             Button("插入直线") { addConnector(startArrow: .none, endArrow: .none) }
                             Button("插入箭头") { addConnector(startArrow: .none, endArrow: .triangle) }
                             Button("插入双向箭头") { addConnector(startArrow: .triangle, endArrow: .triangle) }
+                            Divider()
+                            let lockedCount = slide.objects.filter(\.isLocked).count
+                            if let clickPoint, let hitLocked = slide.lockedObjectID(at: clickPoint, excluding: hiddenObjects) {
+                                Button("解锁此处对象") { unlockSpecificObjects([hitLocked]) }
+                            }
+                            if lockedCount > 0 {
+                                Button("解锁本页全部锁定对象（\(lockedCount) 个）") { unlockAllSlideObjects() }
+                            }
                             Toggle("启用参考线与吸附", isOn: $snapEnabled)
                             Button("显示所有临时隐藏对象") { hiddenObjects = [] }.disabled(hiddenObjects.isEmpty)
                         }
@@ -1574,6 +1605,20 @@ struct EditorView: View {
                             .allowsHitTesting(false)
                     }
                     if let guide = canvasSnap { canvasGuides(guide, scale: scale) }
+                    if let drag = activeDrag {
+                        let baseBounds = slide.objects
+                            .filter { drag.movingIDs.contains($0.id) }
+                            .reduce(CGRect.null) { $0.union($1.frame) }
+                        if !baseBounds.isNull {
+                            CanvasDragCoordinateBadge(
+                                movedFrame: baseBounds.offsetBy(dx: drag.delta.width, dy: drag.delta.height),
+                                duplicating: drag.duplicating,
+                                scale: scale,
+                                canvasHeight: deck.pageCanvas.height
+                            )
+                            .zIndex(2.5)
+                        }
+                    }
                     if let highlightID = highlightedCanvasObjectID,
                        let located = slide.objects.first(where: { $0.id == highlightID }),
                        !hiddenObjects.contains(located.id) {
@@ -1651,7 +1696,18 @@ struct EditorView: View {
                                 proportional: object.kind == .image,
                                 canRotate: canRotate,
                                 autoFit: object.kind == .text ? { autoFitTextHeight(object.id) } : nil,
+                                snapResize: { handle, proposed, lockAspect, centered in
+                                    snapResizedFrame(
+                                        original: object.frame,
+                                        proposed: proposed,
+                                        excluding: [object.id],
+                                        handle: handle,
+                                        proportional: lockAspect,
+                                        fromCenter: centered
+                                    )
+                                },
                                 previewResize: { previewFrame in
+                                    if previewFrame == nil { canvasSnap = nil }
                                     activeTransform = previewFrame.map { .resize(id: object.id, frame: $0) }
                                 },
                                 previewRotate: { previewAngle in
@@ -1661,6 +1717,7 @@ struct EditorView: View {
                                     commitObjectRotation(object.id, angle: finalAngle)
                                 }
                             ) { frame in
+                                canvasSnap = nil
                                 changeObjectFrame(object.id, to: frame)
                             }
                             .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
@@ -1679,11 +1736,79 @@ struct EditorView: View {
                                 .zIndex(2.1)
                             }
                         }
+                    } else if editingID == nil, activeDrag == nil, selectedObjects.count >= 2,
+                              let primary = objectID,
+                              let unionBounds = MultiObjectResizePlanner.unionFrame(for: selectedObjects, in: slide.objects) {
+                        SlideResizeHandles(
+                            frame: unionBounds,
+                            angle: 0,
+                            scale: scale,
+                            proportional: false,
+                            canRotate: false,
+                            snapResize: { handle, proposed, lockAspect, centered in
+                                snapResizedFrame(
+                                    original: unionBounds,
+                                    proposed: proposed,
+                                    excluding: selectedObjects,
+                                    handle: handle,
+                                    proportional: lockAspect,
+                                    fromCenter: centered
+                                )
+                            },
+                            previewResize: { previewFrame in
+                                if let previewFrame {
+                                    let scaleFonts = NSEvent.modifierFlags.contains(.shift)
+                                    let snapshots = MultiObjectResizePlanner.scaledSnapshots(
+                                        for: selectedObjects,
+                                        in: slide.objects,
+                                        from: unionBounds,
+                                        to: previewFrame,
+                                        scaleFonts: scaleFonts
+                                    )
+                                    activeTransform = .multiResize(primaryID: primary, items: snapshots)
+                                } else {
+                                    canvasSnap = nil
+                                    activeTransform = nil
+                                }
+                            }
+                        ) { finalFrame in
+                            canvasSnap = nil
+                            commitMultiObjectResize(from: unionBounds, to: finalFrame, scaleFonts: NSEvent.modifierFlags.contains(.shift))
+                        }
+                        .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
+                        .id("multi-resize-\(primary.uuidString)-\(selectedObjects.count)")
+                        .zIndex(2)
+
+                        if activeTransform == nil {
+                            let canvasSize = CGSize(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
+                            let barCenter = CanvasMultiSelectToolbar.placement(for: unionBounds, scale: scale, canvasSize: canvasSize)
+                            CanvasMultiSelectToolbar(
+                                selectedCount: selectedObjects.count,
+                                isSingleGroup: singleSelectedGroupID != nil,
+                                canMergeTexts: slide.canMergeTextBoxes(selectedObjects),
+                                align: alignSelectedObjects,
+                                distribute: distributeObjects,
+                                matchSize: matchSelectedObjectSizes,
+                                mergeTexts: { mergeSelectedTextObjects() },
+                                toggleGroup: { toggleGroupForSelectedObjects() }
+                            )
+                            .position(barCenter)
+                            .zIndex(2.8)
+                        }
                     }
                     miniToolbarOverlay(scale: scale)
                 }
                 .frame(width: deck.pageCanvas.width * scale, height: deck.pageCanvas.height * scale)
                 .allowsHitTesting(inlineGraphic == nil)
+                .dropDestination(for: URL.self) { urls, location in
+                    guard !importing, !session.opening, !session.saving else { return false }
+                    if urls.count == 1, let url = urls.first, CanvasImageDropPlanner.isDeckFileURL(url) {
+                        session.open(url)
+                        return true
+                    }
+                    let canvasPt = CGPoint(x: location.x / scale, y: location.y / scale)
+                    return handleDroppedImageURLs(urls, at: canvasPt, allowReplace: true)
+                }
                 .overlay {
                     if let request = inlineGraphic, let target = slide.objects.first(where:{$0.id == request.target}) {
                         DirectChartLayer(model:request.session,object:target,scale:scale)
@@ -1763,13 +1888,39 @@ struct EditorView: View {
         additionalObjects = Set(slide.objects.filter { $0.groupID == group && !$0.isLocked && $0.id != primary }.map(\.id))
     }
 
+    private var singleSelectedGroupID: UUID? {
+        let members = slide.objects.filter { selectedObjects.contains($0.id) && !$0.isLocked }
+        guard members.count >= 2, let group = members.first?.groupID else { return nil }
+        return members.allSatisfy({ $0.groupID == group }) ? group : nil
+    }
+
+    private func toggleGroupForSelectedObjects() {
+        guard selectedObjects.count >= 2 else {
+            if let selection, let group = slide.objects[selection].groupID {
+                ungroup(group)
+            }
+            return
+        }
+        if let group = singleSelectedGroupID {
+            ungroup(group)
+        } else {
+            regroupObjects()
+        }
+    }
+
     private func regroupObjects() {
         let ids = selectedObjects
+        guard ids.count >= 2 else { return }
         let group = UUID()
         var updated = slide
         guard let first = updated.objects.firstIndex(where: { ids.contains($0.id) }) else { return }
         let members = updated.objects.filter { ids.contains($0.id) }.map { object -> SlideObject in
             var copy = object
+            if let existingGroup = copy.groupID {
+                var nested = copy.nestedGroups ?? []
+                nested.append(existingGroup)
+                copy.nestedGroups = nested
+            }
             copy.groupID = group
             return copy
         }
@@ -1783,8 +1934,157 @@ struct EditorView: View {
         for index in updated.objects.indices where updated.objects[index].groupID == group {
             updated.objects[index].groupID = updated.objects[index].nestedGroups?.last
             _ = updated.objects[index].nestedGroups?.popLast()
+            if updated.objects[index].nestedGroups?.isEmpty == true {
+                updated.objects[index].nestedGroups = nil
+            }
         }
         document.deck.slides[index] = updated
+    }
+
+    private func snapResizedFrame(
+        original: CGRect,
+        proposed: CGRect,
+        excluding excludedIDs: Set<UUID>,
+        handle: ResizeHandle,
+        proportional: Bool,
+        fromCenter: Bool
+    ) -> CGRect {
+        guard snapEnabled, !NSEvent.modifierFlags.contains(.command) else {
+            if canvasSnap != nil { canvasSnap = nil }
+            return proposed
+        }
+        let siblingAnchors = slide.objects
+            .filter { !excludedIDs.contains($0.id) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true }
+            .map(\.frame)
+        let canvasRect = CGRect(origin: .zero, size: deck.pageCanvas.size)
+        let result = CanvasSnap.resize(
+            original: original,
+            proposed: proposed,
+            handle: handle,
+            siblingAnchors: siblingAnchors,
+            canvasRect: canvasRect,
+            proportional: proportional,
+            fromCenter: fromCenter,
+            tolerance: 6
+        )
+        canvasSnap = result.guide
+        return result.frame
+    }
+
+    private func commitMultiObjectResize(from initialBounds: CGRect, to finalBounds: CGRect, scaleFonts: Bool) {
+        activeTransform = nil
+        canvasSnap = nil
+        guard initialBounds != finalBounds else { return }
+        let snapshots = MultiObjectResizePlanner.scaledSnapshots(
+            for: selectedObjects,
+            in: slide.objects,
+            from: initialBounds,
+            to: finalBounds,
+            scaleFonts: scaleFonts
+        )
+        guard !snapshots.isEmpty else { return }
+        var updated = slide
+        for idx in updated.objects.indices {
+            guard let spec = snapshots[updated.objects[idx].id] else { continue }
+            updated.objects[idx].applyScaledFrameAndFont(spec.frame, fontScale: spec.fontScale)
+        }
+        updated.resolveConnectorAttachments()
+        if updated != slide {
+            document.deck.slides[index] = updated
+        }
+    }
+
+    private func insertTextBoxAtCanvasPoint(_ point: CGPoint?) {
+        let canvas = deck.pageCanvas
+        let boxWidth = min(520.0, canvas.width * 0.46)
+        let boxHeight = 64.0
+        let targetCenter = point ?? CGPoint(x: canvas.width / 2, y: canvas.height / 2)
+        let x = min(max(24.0, canvas.width - boxWidth - 24.0), max(24.0, Double(targetCenter.x) - boxWidth / 2))
+        let y = min(max(24.0, canvas.height - boxHeight - 24.0), max(24.0, Double(targetCenter.y) - boxHeight / 2))
+        let created = SlideObject(kind: .text, x: x, y: y, width: boxWidth, height: boxHeight, text: "输入文字", fontSize: 28)
+        addObject(created)
+        beginTextEditing(created.id, selectAll: true, clickPoint: nil, caretAtEnd: false)
+    }
+
+    @discardableResult
+    private func handleDroppedImageURLs(_ urls: [URL], at canvasPoint: CGPoint, allowReplace: Bool) -> Bool {
+        let loaded = CanvasImageDropPlanner.loadImages(from: urls)
+        guard !loaded.isEmpty else { return false }
+        focusCanvas()
+        var updated = deck
+        let inserted = updated.dropCanvasImages(loaded, onto: index, at: canvasPoint, allowInPlaceReplace: allowReplace)
+        guard !inserted.isEmpty else { return false }
+        document.deck = updated
+        editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
+        selectedTextRanges = []
+        objectID = inserted.first
+        additionalObjects = Set(inserted.dropFirst())
+        pageCommands = false
+        return true
+    }
+
+    private func splitTextObjectByParagraphs(_ id: UUID) {
+        var updated = slide
+        let createdIDs = updated.splitTextBoxByParagraphs(id, canvas: deck.pageCanvas)
+        guard createdIDs.count >= 2 else { return }
+        session.breakTypingCoalescing()
+        editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
+        selectedTextRanges = []
+        document.deck.slides[index] = updated
+        objectID = createdIDs.first
+        additionalObjects = Set(createdIDs.dropFirst())
+        pageCommands = false
+    }
+
+    private func mergeSelectedTextObjects() {
+        var updated = slide
+        guard let mergedID = updated.mergeTextBoxes(selectedObjects, canvas: deck.pageCanvas) else { return }
+        session.breakTypingCoalescing()
+        editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
+        selectedTextRanges = []
+        document.deck.slides[index] = updated
+        objectID = mergedID
+        additionalObjects = []
+        pageCommands = false
+    }
+
+    private func lockSelectedObjects(_ targets: Set<UUID>) {
+        var updated = slide
+        let lockedIDs = updated.setObjectsLocked(targets, locked: true)
+        guard !lockedIDs.isEmpty else { return }
+        document.deck.slides[index] = updated
+        let remaining = selectedObjects.subtracting(lockedIDs)
+        clearObjectSelection()
+        objectID = remaining.first
+        additionalObjects = Set(remaining.dropFirst())
+    }
+
+    private func unlockSpecificObjects(_ targets: Set<UUID>) {
+        var updated = slide
+        let unlocked = updated.setObjectsLocked(targets, locked: false)
+        guard !unlocked.isEmpty else { return }
+        document.deck.slides[index] = updated
+        clearObjectSelection()
+        objectID = unlocked.first
+        additionalObjects = Set(unlocked.dropFirst())
+        pageCommands = false
+    }
+
+    private func unlockAllSlideObjects() {
+        var updated = slide
+        let unlocked = updated.unlockAllObjects()
+        guard !unlocked.isEmpty else { return }
+        document.deck.slides[index] = updated
+        clearObjectSelection()
+        objectID = unlocked.first
+        additionalObjects = Set(unlocked.dropFirst())
+        pageCommands = false
     }
 
     private func objectMarqueeGesture(scale: CGFloat) -> some Gesture {
@@ -1811,27 +2111,65 @@ struct EditorView: View {
         return [id]
     }
 
-    private func clampedDragResult(for id: UUID, moving: Set<UUID>, rawDelta: CGSize) -> (snap: CanvasSnap, delta: CGSize)? {
+    private func clampedDragResult(
+        for id: UUID,
+        moving: Set<UUID>,
+        rawDelta: CGSize,
+        duplicating: Bool,
+        axisLocked: Bool,
+        bypassSnap: Bool
+    ) -> (snap: CanvasSnap, delta: CGSize)? {
         let members = slide.objects.filter { moving.contains($0.id) }
         guard let left = members.map(\.x).min(), let right = members.map(\.x).max(),
               let top = members.map(\.y).min(), let bottom = members.map(\.y).max() else { return nil }
-        let snapped = snap(for: id, moving: moving, delta: rawDelta)
+        let constrained = CanvasDragConstraint.constrain(rawDelta, axisLocked: axisLocked)
+        var snapped = snap(
+            for: id,
+            moving: moving,
+            delta: constrained,
+            duplicating: duplicating,
+            bypassSnap: bypassSnap
+        )
+        if axisLocked {
+            if abs(rawDelta.width) >= abs(rawDelta.height) {
+                snapped.delta.height = 0
+                snapped.y = nil
+                snapped.yLabel = nil
+                snapped.ySpacing = []
+            } else {
+                snapped.delta.width = 0
+                snapped.x = nil
+                snapped.xLabel = nil
+                snapped.xSpacing = []
+            }
+        }
         let dx = Double(snapped.delta.width).clamped((-10_000 - left)...(10_000 - right))
         let dy = Double(snapped.delta.height).clamped((-10_000 - top)...(10_000 - bottom))
         return (snapped, CGSize(width: dx, height: dy))
     }
 
     private func previewObjectDrag(id: UUID, rawDelta: CGSize) {
+        let flags = NSEvent.modifierFlags
+        let duplicating = flags.contains(.option)
+        let axisLocked = flags.contains(.shift)
+        let bypassSnap = flags.contains(.command)
         let moving = movingObjects(forDragged: id)
-        guard let clamped = clampedDragResult(for: id, moving: moving, rawDelta: rawDelta) else { return }
+        guard let clamped = clampedDragResult(
+            for: id,
+            moving: moving,
+            rawDelta: rawDelta,
+            duplicating: duplicating,
+            axisLocked: axisLocked,
+            bypassSnap: bypassSnap
+        ) else { return }
         if previewPlayback.id != nil && moving.contains(previewPlayback.id!) {
             previewPlayback.stop()
         }
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
-            canvasSnap = (snapEnabled && !NSEvent.modifierFlags.contains(.option)) ? clamped.snap : nil
-            activeDrag = ActiveObjectDrag(primaryID: id, movingIDs: moving, delta: clamped.delta)
+            canvasSnap = (snapEnabled && !bypassSnap) ? clamped.snap : nil
+            activeDrag = ActiveObjectDrag(primaryID: id, movingIDs: moving, delta: clamped.delta, duplicating: duplicating)
         }
     }
 
@@ -1846,6 +2184,10 @@ struct EditorView: View {
     }
 
     private func moveObjects(dragged id: UUID, by delta: CGSize) {
+        let flags = NSEvent.modifierFlags
+        let duplicating = flags.contains(.option)
+        let axisLocked = flags.contains(.shift)
+        let bypassSnap = flags.contains(.command)
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -1856,16 +2198,48 @@ struct EditorView: View {
                 else { chooseObject(id, extend: false) }
             }
             let selected = selectedObjects
-            guard let clamped = clampedDragResult(for: id, moving: selected, rawDelta: delta) else { return }
+            guard let clamped = clampedDragResult(
+                for: id,
+                moving: selected,
+                rawDelta: delta,
+                duplicating: duplicating,
+                axisLocked: axisLocked,
+                bypassSnap: bypassSnap
+            ) else { return }
             let dx = Double(clamped.delta.width)
             let dy = Double(clamped.delta.height)
             guard abs(dx) > 0.0001 || abs(dy) > 0.0001 else { return }
-            var updated = slide
-            for idx in updated.objects.indices where selected.contains(updated.objects[idx].id) {
-                updated.objects[idx].x += dx
-                updated.objects[idx].y += dy
+            let stepDelta = CGSize(width: dx, height: dy)
+
+            if duplicating {
+                let targets = slide.objects.filter { selected.contains($0.id) && !$0.isLocked }
+                guard !targets.isEmpty else { return }
+                var updatedDeck = deck
+                let box = SlideClipboard(slides: [Slide(objects: targets)], images: deck.images, canvas: deck.pageCanvas)
+                let pasted = box.pastedObjects(into: &updatedDeck, offset: stepDelta)
+                guard !pasted.isEmpty else { return }
+                updatedDeck.slides[index].objects.append(contentsOf: pasted)
+                document.deck = updatedDeck
+                let newIDs = Set(pasted.map(\.id))
+                objectID = pasted.first?.id
+                additionalObjects = Set(pasted.dropFirst().map(\.id))
+                pageCommands = false
+                duplicateMemory = SmartDuplicateMemory(
+                    slideID: slide.id,
+                    lastPastedIDs: newIDs,
+                    step: stepDelta,
+                    pendingCustomStep: false
+                )
+            } else {
+                var updated = slide
+                for idx in updated.objects.indices where selected.contains(updated.objects[idx].id) {
+                    updated.objects[idx].x += dx
+                    updated.objects[idx].y += dy
+                }
+                updated.resolveConnectorAttachments()
+                document.deck.slides[index] = updated
+                duplicateMemory?.recordMove(on: slide.id, movedIDs: selected, delta: stepDelta)
             }
-            document.deck.slides[index] = updated
         }
     }
 
@@ -2066,18 +2440,22 @@ struct EditorView: View {
             }
         } else {
             let isMoving = activeDrag?.movingIDs.contains(object.id) == true
+            let isDuplicating = activeDrag?.duplicating == true
             let dragOffset: CGSize = isMoving
                 ? CGSize(width: (activeDrag?.delta.width ?? 0) * scale, height: (activeDrag?.delta.height ?? 0) * scale)
                 : .zero
-            let hideUnrotatedBorder = selectedObjects == [object.id] && !isMoving && (
-                object.kind == .connector ||
-                activeTransform?.objectID == object.id ||
-                (object.pictureAppearance?.angle ?? 0) != 0
+            let hideUnrotatedBorder = !isMoving && (
+                activeTransform?.involves(object.id) == true ||
+                (selectedObjects == [object.id] && (
+                    object.kind == .connector ||
+                    (object.pictureAppearance?.angle ?? 0) != 0
+                ))
             )
             ObjectHitArea(object: object,
                           selected: objectID == object.id || selectedObjects.contains(object.id),
                           suppressOutline: hideUnrotatedBorder,
                           isMoving: isMoving,
+                          isDuplicating: isDuplicating,
                           dragOffset: dragOffset,
                           select: { point in
                               let flags = NSEvent.modifierFlags
@@ -2179,12 +2557,22 @@ struct EditorView: View {
                           })
                 .frame(width: width, height: height)
                 .contextMenu {
+                    let targets = selectedObjects.contains(object.id) ? selectedObjects : [object.id]
                     if object.kind == .text && !object.isLocked {
                         Button("编辑文字") {
                             chooseObject(object.id, extend: false)
                             beginTextEditing(object.id, selectAll: false, clickPoint: nil, caretAtEnd: true)
                         }
                         Button("自适应文字高度") { autoFitTextHeight(object.id) }
+                        if slide.canSplitTextBoxByParagraphs(object.id) {
+                            Button("按段落拆分为独立文本框") { splitTextObjectByParagraphs(object.id) }
+                        }
+                    }
+                    if targets.count >= 2 && slide.canMergeTextBoxes(targets) {
+                        Button("合并所选文本框") {
+                            selectObjectSet(targets, primary: object.id)
+                            mergeSelectedTextObjects()
+                        }
                     }
                     if object.kind == .rectangle && !object.isLocked && !object.canEditGraphic {
                         Button(object.hasShapeText == true ? "编辑形状文字" : "添加形状文字") {
@@ -2221,11 +2609,43 @@ struct EditorView: View {
                     pictureSaveOptions(object)
                     if !object.isLocked {
                         Divider()
-                        let targets = selectedObjects.contains(object.id) ? selectedObjects : [object.id]
+                        Button("复制") {
+                            selectObjectSet(targets, primary: object.id)
+                            pageCommands = false
+                            _ = copySelection([])
+                        }
+                        Button("剪切") {
+                            selectObjectSet(targets, primary: object.id)
+                            pageCommands = false
+                            _ = cutSelection([])
+                        }
+                        Button("克隆") {
+                            selectObjectSet(targets, primary: object.id)
+                            duplicateSelectedCanvasObjects()
+                        }
+                        if targets.count >= 2 {
+                            let allSameGroup: Bool = {
+                                let members = slide.objects.filter { targets.contains($0.id) }
+                                guard let g = members.first?.groupID else { return false }
+                                return members.allSatisfy { $0.groupID == g }
+                            }()
+                            Button(allSameGroup ? "解散组合" : "组合对象") {
+                                selectObjectSet(targets, primary: object.id)
+                                toggleGroupForSelectedObjects()
+                            }
+                        } else if let group = object.groupID {
+                            Button("解散组合") { ungroup(group) }
+                        }
                         Menu("叠放层次") {
                             ForEach(ObjectLayerStep.allCases, id: \.self) { step in
                                 Button(step.title) { stepObjectLayers(for: targets, step: step) }
                             }
+                        }
+                        Button("锁定对象") { lockSelectedObjects(targets) }
+                        Divider()
+                        Button(targets.count > 1 ? "删除所选 \(targets.count) 个对象" : "删除", role: .destructive) {
+                            selectObjectSet(targets, primary: object.id)
+                            removeSelectedObjects()
                         }
                     }
                 }
@@ -2342,6 +2762,9 @@ struct EditorView: View {
                     } else {
                         Button("组合对象") { regroupObjects() }
                     }
+                    if slide.canMergeTextBoxes(selectedObjects) {
+                        Button("合并所选文本框") { mergeSelectedTextObjects() }
+                    }
                     Menu("对齐与分布") {
                         ForEach(ObjectAlignment.allCases, id: \.self) { alignment in
                             Button(alignment.title) { alignSelectedObjects(alignment) }
@@ -2359,6 +2782,7 @@ struct EditorView: View {
                             Button(step.title) { stepObjectLayers(for: selectedObjects, step: step) }
                         }
                     }
+                    Button("锁定所选对象") { lockSelectedObjects(selectedObjects) }
                     Button("删除所选 \(selectedObjects.count) 个对象", role: .destructive) {
                         removeSelectedObjects()
                     }
@@ -2386,6 +2810,10 @@ struct EditorView: View {
                                 Button("局部文字格式…") { formatText = object }.disabled(object.text.isEmpty)
                                 Button("自适应高度") { autoFitTextHeight(object.id) }
                                     .help("根据当前文字内容自动调整文本框高度")
+                            }
+                            if slide.canSplitTextBoxByParagraphs(object.id) {
+                                Button("按段落拆分为独立文本框") { splitTextObjectByParagraphs(object.id) }
+                                    .help("将各段落拆分为保留局部样式与列表的独立文本框")
                             }
                             number("字号", object: object, key: \.fontSize, range: 8...200)
                             Toggle("粗体", isOn: objectBinding(object.id, \.bold, fallback: false))
@@ -3028,6 +3456,16 @@ struct EditorView: View {
                 }
             }
         }
+        if (modifiers.isEmpty || modifiers == .shift), !pageCommands, editingID == nil, event.keyCode == 48 {
+            if let nextID = slide.nextFocusableObjectID(after: objectID, forward: !modifiers.contains(.shift), excluding: hiddenObjects) {
+                if let group = slide.objects.first(where: { $0.id == nextID })?.groupID {
+                    chooseGroup(group, primary: nextID)
+                } else {
+                    chooseObject(nextID, extend: false)
+                }
+                return true
+            }
+        }
         if (modifiers.isEmpty || modifiers == .shift), !pageCommands, editingID == nil,
            let primary = objectID, selectedObjects.contains(primary) {
             let step: CGFloat = modifiers == .shift ? 10 : 1
@@ -3056,6 +3494,13 @@ struct EditorView: View {
             if pageCommands { pendingDeletion = pages; return true }
             if !selectedObjects.isEmpty { removeSelectedObjects(); return true }
         }
+        if editingID == nil, modifiers == [.command, .option],
+           event.charactersIgnoringModifiers?.lowercased() == "l" {
+            if slide.objects.contains(where: \.isLocked) {
+                unlockAllSlideObjects()
+                return true
+            }
+        }
         if !pageCommands, editingID == nil, !selectedObjects.isEmpty {
             if modifiers == [.command, .option] {
                 if event.charactersIgnoringModifiers == "]" {
@@ -3064,6 +3509,10 @@ struct EditorView: View {
                 }
                 if event.charactersIgnoringModifiers == "[" {
                     stepObjectLayers(for: selectedObjects, step: .backward)
+                    return true
+                }
+                if event.charactersIgnoringModifiers?.lowercased() == "g" {
+                    toggleGroupForSelectedObjects()
                     return true
                 }
             }
@@ -3106,11 +3555,13 @@ struct EditorView: View {
             return pasteSelection()
         case "d":
             if pageCommands { duplicateSlides(pages); return true }
-            let targets = slide.objects.filter { selectedObjects.contains($0.id) }
-            guard !targets.isEmpty else { return false }
-            let box = SlideClipboard(slides: [Slide(objects: targets)], images: deck.images, canvas: deck.pageCanvas)
-            insert(box, at: index, asObject: true)
-            return true
+            return duplicateSelectedCanvasObjects()
+        case "l":
+            if !pageCommands, editingID == nil, !selectedObjects.isEmpty {
+                lockSelectedObjects(selectedObjects)
+                return true
+            }
+            return false
         case "[", "]":
             stepVisitHistory(backward: event.charactersIgnoringModifiers == "[")
             return true
@@ -3131,6 +3582,56 @@ struct EditorView: View {
         }
     }
 
+    private func selectObjectSet(_ ids: Set<UUID>, primary: UUID? = nil) {
+        let valid = slide.objects.filter { ids.contains($0.id) && !$0.isLocked }.map(\.id)
+        guard let head = primary.flatMap({ valid.contains($0) ? $0 : nil }) ?? valid.first else { return }
+        focusCanvas()
+        editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
+        selectedTextRanges = []
+        typingStyleOverride = nil
+        objectID = head
+        additionalObjects = Set(valid.filter { $0 != head })
+        pageCommands = false
+    }
+
+    @discardableResult
+    private func duplicateSelectedCanvasObjects() -> Bool {
+        let currentSelection = selectedObjects
+        let targets = slide.objects.filter { currentSelection.contains($0.id) && !$0.isLocked }
+        guard !targets.isEmpty else { return false }
+        let hadRepeatingStep = duplicateMemory != nil &&
+            duplicateMemory?.slideID == slide.id &&
+            duplicateMemory?.lastPastedIDs == currentSelection
+        let offset = SmartDuplicateMemory.nextOffset(
+            memory: duplicateMemory,
+            currentSlideID: slide.id,
+            selectedIDs: currentSelection
+        )
+        var updated = deck
+        let box = SlideClipboard(slides: [Slide(objects: targets)], images: deck.images, canvas: deck.pageCanvas)
+        let pasted = box.pastedObjects(into: &updated, offset: offset)
+        guard !pasted.isEmpty else { return false }
+        updated.slides[index].objects.append(contentsOf: pasted)
+        document.deck = updated
+        editingID = nil
+        editingTableCellID = nil
+        miniToolbarRect = nil
+        selectedTextRanges = []
+        let newIDs = Set(pasted.map(\.id))
+        objectID = pasted.first?.id
+        additionalObjects = Set(pasted.dropFirst().map(\.id))
+        pageCommands = false
+        duplicateMemory = SmartDuplicateMemory(
+            slideID: slide.id,
+            lastPastedIDs: newIDs,
+            step: offset,
+            pendingCustomStep: !hadRepeatingStep
+        )
+        return true
+    }
+
     private func moveNudgedObjects(by delta: CGSize) {
         let selected = selectedObjects
         let members = slide.objects.filter { selected.contains($0.id) }
@@ -3145,6 +3646,7 @@ struct EditorView: View {
         }
         updated.resolveConnectorAttachments()
         document.deck.slides[index] = updated
+        duplicateMemory?.recordMove(on: slide.id, movedIDs: selected, delta: CGSize(width: dx, height: dy))
     }
 
     private func cutSelection(_ pages: Set<UUID>) -> Bool {
@@ -4792,12 +5294,20 @@ struct EditorView: View {
         }
     }
 
-    private func snap(for id: UUID, moving: Set<UUID>? = nil, delta: CGSize) -> CanvasSnap {
-        guard snapEnabled, !NSEvent.modifierFlags.contains(.option),
+    private func snap(
+        for id: UUID,
+        moving: Set<UUID>? = nil,
+        delta: CGSize,
+        duplicating: Bool = false,
+        bypassSnap: Bool = false
+    ) -> CanvasSnap {
+        guard snapEnabled, !bypassSnap,
               let object = slide.objects.first(where: { $0.id == id }) else { return .init(delta: delta) }
         let movingSet = moving ?? movingObjects(forDragged: id)
         let frame = slide.objects.filter { movingSet.contains($0.id) }.reduce(CGRect.null) { $0.union($1.frame) }
-        let anchors = slide.objects.filter { !movingSet.contains($0.id) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true }.map(\.frame)
+        let anchors = slide.objects.filter {
+            (duplicating || !movingSet.contains($0.id)) && !hiddenObjects.contains($0.id) && $0.isCourseFooter != true
+        }.map(\.frame)
         var snap = CanvasSnap.move(frame.isNull ? object.frame : frame, by: delta,
                                anchors: anchors + [CGRect(origin: .zero, size: deck.pageCanvas.size)], tolerance: 6)
         if academicGrid { snap.applyGrid(frame.isNull ? object.frame : frame, step: academicStep) }
@@ -5491,6 +6001,7 @@ private struct ObjectHitArea: View {
     let selected: Bool
     var suppressOutline = false
     let isMoving: Bool
+    var isDuplicating = false
     let dragOffset: CGSize
     let select: (CGPoint) -> Void
     let edit: (CGPoint) -> Void
@@ -5505,6 +6016,11 @@ private struct ObjectHitArea: View {
             .contentShape(Rectangle())
             .overlay {
                 if !suppressOutline && (selected || isMoving || dragging) {
+                    if isDuplicating && isMoving {
+                        Rectangle()
+                            .strokeBorder(Color.accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                            .allowsHitTesting(false)
+                    }
                     Rectangle()
                         .strokeBorder(Color.accentColor, lineWidth: 2)
                         .offset(dragOffset)

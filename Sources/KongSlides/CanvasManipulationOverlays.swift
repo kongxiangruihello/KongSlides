@@ -1,8 +1,14 @@
 import AppKit
 import SwiftUI
 
+struct MultiObjectResizeSnapshot: Equatable {
+    var frame: CGRect
+    var fontScale: Double = 1.0
+}
+
 enum ActiveObjectTransform: Equatable {
     case resize(id: UUID, frame: CGRect)
+    case multiResize(primaryID: UUID, items: [UUID: MultiObjectResizeSnapshot])
     case rotate(id: UUID, angle: Double)
     case connector(
         id: UUID,
@@ -15,21 +21,88 @@ enum ActiveObjectTransform: Equatable {
 
     var objectID: UUID {
         switch self {
-        case .resize(let id, _), .rotate(let id, _), .connector(let id, _, _, _, _), .tableTracks(let id, _, _):
+        case .resize(let id, _), .multiResize(let id, _), .rotate(let id, _), .connector(let id, _, _, _, _), .tableTracks(let id, _, _):
             return id
+        }
+    }
+
+    func involves(_ id: UUID) -> Bool {
+        switch self {
+        case .multiResize(let primary, let items):
+            return primary == id || items[id] != nil
+        default:
+            return objectID == id
+        }
+    }
+}
+
+extension SlideObject {
+    mutating func scaleTextSizes(by ratio: Double) {
+        guard ratio.isFinite, abs(ratio - 1.0) > 0.001 else { return }
+        func scaled(_ size: Double) -> Double {
+            let raw = min(200, max(8, size * ratio))
+            return (raw * 10).rounded() / 10
+        }
+        switch kind {
+        case .text:
+            fontSize = scaled(fontSize)
+            if var runs = textRuns {
+                for i in runs.indices {
+                    if let s = runs[i].size { runs[i].size = scaled(s) }
+                }
+                textRuns = runs
+            }
+        case .rectangle where hasShapeText == true:
+            var renderObj = asTextRenderObject
+            renderObj.scaleTextSizes(by: ratio)
+            syncFromTextRenderObject(renderObj)
+        case .table:
+            if var tbl = table {
+                for i in tbl.cells.indices {
+                    tbl.cells[i].fontSize = scaled(tbl.cells[i].fontSize)
+                    if var runs = tbl.cells[i].textRuns {
+                        for r in runs.indices {
+                            if let s = runs[r].size { runs[r].size = scaled(s) }
+                        }
+                        tbl.cells[i].textRuns = runs
+                    }
+                }
+                table = tbl
+            }
+        default:
+            break
+        }
+    }
+
+    mutating func applyScaledFrameAndFont(_ frame: CGRect, fontScale: Double = 1.0) {
+        x = min(10_000, max(-10_000, Double(frame.minX)))
+        y = min(10_000, max(-10_000, Double(frame.minY)))
+        width = min(10_000, max(1, Double(frame.width)))
+        height = min(10_000, max(1, Double(frame.height)))
+        if abs(fontScale - 1.0) > 0.001 {
+            scaleTextSizes(by: fontScale)
         }
     }
 }
 
 extension Slide {
     mutating func applyCanvasTransform(_ transform: ActiveObjectTransform) {
+        switch transform {
+        case .multiResize(_, let items):
+            for idx in objects.indices {
+                guard let spec = items[objects[idx].id] else { continue }
+                objects[idx].applyScaledFrameAndFont(spec.frame, fontScale: spec.fontScale)
+            }
+            return
+        default:
+            break
+        }
         guard let idx = objects.firstIndex(where: { $0.id == transform.objectID }) else { return }
         switch transform {
         case .resize(_, let frame):
-            objects[idx].x = min(10_000, max(-10_000, Double(frame.minX)))
-            objects[idx].y = min(10_000, max(-10_000, Double(frame.minY)))
-            objects[idx].width = min(10_000, max(1, Double(frame.width)))
-            objects[idx].height = min(10_000, max(1, Double(frame.height)))
+            objects[idx].applyScaledFrameAndFont(frame)
+        case .multiResize:
+            break
         case .rotate(_, let angle):
             var appearance = objects[idx].pictureAppearance ?? .init()
             appearance.angle = min(360, max(-360, angle))
