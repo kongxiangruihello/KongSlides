@@ -65,8 +65,8 @@ jobs:
         shell: pwsh
         run: ./Scripts/verify-windows-powerpoint.ps1 -File fixture/Windows-classroom.pptx
 
-  publish_1408:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release KongSlides 1.4.8') || contains(github.event.head_commit.message, 'release-1.4.8'))) || github.event_name == 'workflow_dispatch')
+  publish_1409:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release KongSlides 1.4.9') || contains(github.event.head_commit.message, 'release-1.4.9'))) || github.event_name == 'workflow_dispatch')
     needs: windows_pptx
     permissions:
       contents: write
@@ -84,19 +84,19 @@ jobs:
         run: |
           set -eu
           unzip -tq KongSlides-macOS-preview.zip
-          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.4.8" and p["CFBundleVersion"]=="75" and "NSMicrophoneUsageDescription" not in p'
-          mv KongSlides-macOS-preview.zip KongSlides-1.4.8-macOS-preview.zip
-          if gh release view v1.4.8 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          unzip -p KongSlides-macOS-preview.zip KongSlides.app/Contents/Info.plist | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); assert p["CFBundleShortVersionString"]=="1.4.9" and p["CFBundleVersion"]=="76" and "NSMicrophoneUsageDescription" not in p'
+          mv KongSlides-macOS-preview.zip KongSlides-1.4.9-macOS-preview.zip
+          if gh release view v1.4.9 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Release already published'
           else
-            gh release create v1.4.8 KongSlides-1.4.8-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.4.8' --notes '超大型课件（1,800+ 页）缩略图零延迟跟手拖拽专项升级：（1）左侧缩略图栏移除跨进程 NSItemProvider 拖拽启动延迟与整棵视图树同步光栅化，改为独立的 @Observable 指针级跟手拖拽会话与轻量级预渲染位图浮层，按下移动 5pt 即刻响应、支持多选页面批量拖拽重排与 Esc 一键取消；（2）彻底隔离拖拽状态与主编辑器视图树，拖拽全过程 EditorView 与千页 ForEach 零重算，消除原顶部提示插入导致的列表 18pt 垂直跳动及卡片间隙丢点回弹；（3）边缘自动滚屏由 155ms 逐页跳动升级为 60fps NSScrollView 像素级平滑变速滚动，跨千页长距离拖拽流畅无中断；（4）优化 PageThumbnail 写时复制快路径、O(1) 图像摘要令牌比对、SlideDirectory 空检索缓存快路径及网格总览（SlideOverview）悬停状态隔离。Apple 芯片，macOS 15 及以上。'
+            gh release create v1.4.9 KongSlides-1.4.9-macOS-preview.zip Study-Toolbar-Light.png Study-Toolbar-Dark.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'KongSlides 1.4.9' --notes '画布操控与文字排版编辑体验深度打磨：（1）按住 ⌥ Option 拖动对象原地克隆（保留原位虚线轮廓、组合关系、内部连接线绑定及与原对象的磁吸对齐），按住 ⇧ Shift 正交水平/垂直锁定拖动，⌘D 支持智能等距连复（自动记忆上次克隆或微调步长），拖动时实时显示坐标胶囊；（2）多选与组合对象支持联合边界框 8 控制点整体缩放（按住 ⇧ 等比缩放时字号同步平滑缩放，连接线实时跟随），并浮出多选快捷排版栏（6 向对齐、等距分布、统一尺寸、一键合并文本与 ⌥⌘G 组合/解散）；（3）缩放控制点全面接入边缘对齐与「等宽 / 等高」磁吸参考线（按住 ⌘ 可临时关闭吸附）；（4）支持从 Finder/桌面/浏览器将单张或多张图片直接拖入画布落点插入（多图自动网格排布），拖到已有图片上直接原地换图并保留旋转与外观；（5）新增按段落一键拆分为独立文本框与多文本框按阅读顺序无损合并（完整保留局部富文本样式与列表）；（6）新增 Tab / ⇧Tab 画布对象阅读顺序循环切换、⌘L / ⌥⌘L 对象锁定与一键解锁、画布右键「在此处新建文本框」及完备对象右键菜单。Apple 芯片，macOS 15 及以上。'
           fi
-          gh release view v1.4.8 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
-          gh release view v1.4.8 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.4.8-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
-          local_hash=$(sha256sum KongSlides-1.4.8-macOS-preview.zip | cut -d ' ' -f1)
+          gh release view v1.4.9 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft --jq '.url, .assets[] | .'
+          gh release view v1.4.9 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | jq -e '.isDraft == false and any(.assets[]; .name == "KongSlides-1.4.9-macOS-preview.zip" and .size > 0 and .size <= 104857600 and .state == "uploaded" and (.digest | startswith("sha256:")))'
+          local_hash=$(sha256sum KongSlides-1.4.9-macOS-preview.zip | cut -d ' ' -f1)
           for delay in 0 5 10 20 30 45; do
             sleep "$delay"
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.4.8" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.4.8/KongSlides-1.4.8-macOS-preview.zip"))'; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" | jq -e --arg digest "sha256:$local_hash" 'any(.[]; .tag_name == "v1.4.9" and .draft == false and any(.assets[]; .digest == $digest and .browser_download_url == "https://github.com/kongxiangruihello/KongSlides/releases/download/v1.4.9/KongSlides-1.4.9-macOS-preview.zip"))'; then
               echo "Verified app update URL and SHA-256: $local_hash"
               exit 0
             fi

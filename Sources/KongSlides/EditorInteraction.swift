@@ -88,6 +88,7 @@ struct SlideResizeHandles: View {
     let proportional: Bool
     var canRotate: Bool = false
     var autoFit: (() -> Void)? = nil
+    var snapResize: ((ResizeHandle, CGRect, Bool, Bool) -> CGRect)? = nil
     var previewResize: ((CGRect?) -> Void)? = nil
     var previewRotate: ((Double?) -> Void)? = nil
     var commitRotate: ((Double) -> Void)? = nil
@@ -276,7 +277,11 @@ struct SlideResizeHandles: View {
                 height: dx * sin(rad) + dy * cos(rad)
             )
         }
-        return handle.resized(frame, translation: unrotatedDelta, proportional: lockAspect, fromCenter: centered)
+        let raw = handle.resized(frame, translation: unrotatedDelta, proportional: lockAspect, fromCenter: centered)
+        if angle == 0, let snapResize {
+            return snapResize(handle, raw, lockAspect, centered)
+        }
+        return raw
     }
 }
 
