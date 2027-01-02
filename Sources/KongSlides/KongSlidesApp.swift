@@ -114,7 +114,7 @@ struct EditorView: View {
     @State private var tableCellAnchor: String?
     @State private var spaceHeld = false
     @State private var canvasPan: CGSize = .zero
-    @State private var sidebarDrag = SidebarDragSession()
+    @State private var pageDragSession = SidebarDragSession()
     @State private var selectedPageIDs: Set<UUID> = []
     @State private var pageSelectionAnchor: UUID?
     @State private var pageToReveal: UUID?
@@ -361,7 +361,7 @@ struct EditorView: View {
             imageCache.clear()
             importTask?.cancel()
             recoveryPending?.cancel()
-            sidebarDrag.cancel()
+            pageDragSession.cancel()
             locateTask?.cancel()
             RecoverySession.shared.close(recoveryID)
         }
@@ -1396,7 +1396,7 @@ struct EditorView: View {
             .modifier(SidebarRowDragModifier(
                 enabled: canReorderRows,
                 rowID: row.id,
-                session: sidebarDrag,
+                session: pageDragSession,
                 onStart: { location in
                     beginSidebarRowDrag(row, position: position, at: location)
                 }
@@ -2986,7 +2986,7 @@ struct EditorView: View {
         guard session.screen == .editor, inlineGraphic == nil, cropTarget == nil, !session.opening else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers.isEmpty, event.keyCode == 53 {
-            if sidebarDrag.active { sidebarDrag.cancel(); return true }
+            if pageDragSession.active { pageDragSession.cancel(); return true }
             if finding { closeFind(); return true }
             if styleBrush != nil { styleBrush = nil; styleBrushLocked = false; return true }
             if editingID != nil {
@@ -3241,7 +3241,7 @@ struct EditorView: View {
     }
 
     private func chooseSidebarPage(_ id: UUID) {
-        guard !sidebarDrag.active && !sidebarDrag.recentlyEnded else { return }
+        guard !pageDragSession.active && !pageDragSession.recentlyEnded else { return }
         let modifiers = NSEvent.modifierFlags
         let command = modifiers.contains(.command)
         let shift = modifiers.contains(.shift)
@@ -4909,7 +4909,7 @@ struct EditorView: View {
         let currentSelected = selectedPages.isEmpty ? [slide.id] : selectedPages
         let moving = currentSelected.contains(row.id) ? currentSelected : [row.id]
         let preview = ThumbnailMemoryCache.shared.cachedImage(forSlideID: row.id)
-        sidebarDrag.begin(
+        pageDragSession.begin(
             primaryID: row.id,
             movingIDs: moving,
             previewImage: preview,
@@ -5142,7 +5142,7 @@ struct EditorView: View {
                     updateSidebarVisibleChapter()
                 }
             }
-            .overlay { SidebarDragOverlayView(session: sidebarDrag) }
+            .overlay { SidebarDragOverlayView(session: pageDragSession) }
             .task(id: pageToReveal) {
                 guard let target = pageToReveal else { return }
                 await Task.yield()
